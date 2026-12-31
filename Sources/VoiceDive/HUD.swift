@@ -16,7 +16,7 @@ struct HUD: View {
     private var on: Bool { agent.mode != .off }
     private var busy: Bool { agent.mode == .thinking || agent.mode == .acting }
     private var motion: Wave.Motion { switch agent.mode { case .off: .still; case .starting: .run; case .listening: agent.muted ? .flat : .voice; case .thinking: .run; case .acting: .work; case .asking: .calm } }
-    private var word: String { switch agent.mode { case .off: L("未开启", "Off"); case .starting: L("正在准备", "Getting ready"); case .listening: agent.muted ? L("已静音", "Muted") : L("在听", "Listening"); case .thinking: L("在想", "Thinking"); case .acting: L("在做", "Working"); case .asking: L("等你点头", "Waiting for your OK") } }
+    private var word: String { switch agent.mode { case .off: L("未开启", "Off"); case .starting: L("正在准备", "Getting ready"); case .listening: agent.muted ? L("已静音", "Muted") : agent.ear.voiceprinting ? L("在听 · 只认你", "Listening · You only") : L("在听", "Listening"); case .thinking: L("在想", "Thinking"); case .acting: L("在做", "Working"); case .asking: L("等你点头", "Waiting for your OK") } }
 
     var body: some View {
         Group { if on { session } else { strip } }

@@ -58,7 +58,7 @@
 
 OpenAI's [SkyDive](https://openai.com/index/meet-skydive/) is genuinely brilliant — you talk to your computer and it opens apps, clicks buttons, and browses pages without you touching a mouse. The catch? **Most people can't use it.** It's gated behind ChatGPT Pro or Business Premium, and even if you pay, [OpenAI's own estimate](https://openai.com/index/meet-skydive/) puts a full week's Pro 100 allowance at roughly **5 hours** (~**43 minutes/day**, counting idle listening time). Having to ration every sentence ruins the magic of talking to your Mac.
 
-**VoiceDive** removes the paywall and fills in what was missing. Written in pure Swift with zero third-party dependencies, it runs on your own [OpenRouter](https://openrouter.ai) key with **no monthly subscription and no weekly cap**:
+**VoiceDive** removes the paywall and fills in what was missing. Written in native Swift with an optional open-source FluidAudio/CAM++ voiceprint filter, it runs on your own [OpenRouter](https://openrouter.ai) key with **no monthly subscription and no weekly cap**:
 
 | Feature | VoiceDive (Open Edition) | Official OpenAI SkyDive |
 | :--- | :--- | :--- |
@@ -254,7 +254,15 @@ Everything here is sent along whenever a model is asked, so do not write passwor
 
 > Tune speech pacing by voice too: say *"Let me finish"* if it cuts you off, or *"Respond faster"* if you want snappier turnaround (adjusts `Pause` between 0.4 s and 3.0 s).
 
-### 3. Swap Fast / Slow Models
+### 3. Your Voice Only in a Crowd
+
+Choose the VoiceDive menu-bar icon → **My Voice → Enroll My Voice…**, speak naturally for 15 seconds, and turn on **Only Recognize My Voice**. The next session shows **Listening · You only** in the HUD.
+
+The recording stays in memory and is discarded after a local 192-dimensional template is extracted. Only that template is saved, in `~/Library/Application Support/VoiceDive/voiceprint.json`; audio is never uploaded. One-second microphone blocks from other speakers are replaced by digital silence before Apple's recogniser or OpenRouter sees them. The default cosine-match threshold is `0.55` and can be adjusted in the voiceprint window. If the profile or model is unavailable, VoiceDive fails open and keeps recognising normally.
+
+The first use downloads about 30 MB of model weights from Hugging Face; later use is offline. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This filter reduces nearby voices; it is not a security boundary and can still miss quiet speech or accept a very similar voice.
+
+### 4. Swap Fast / Slow Models
 
 Override default OpenRouter models anytime via `defaults`:
 

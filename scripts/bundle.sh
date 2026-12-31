@@ -8,6 +8,7 @@ rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/VoiceDive "$APP/Contents/MacOS/VoiceDive"
 strip -S -x "$APP/Contents/MacOS/VoiceDive" 2>/dev/null   # the names of folders on the Mac it was built on are nobody's business
 cp LICENSE "$APP/Contents/Resources/"
+cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # The icon is a layered one, so macOS lights it and follows the light, dark and clear looks. It can be edited in Icon Composer.
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 xcrun actool packaging/AppIcon.icon --compile "$APP/Contents/Resources" --app-icon AppIcon --platform macosx --minimum-deployment-target 26.0 --output-partial-info-plist "$TMP/icon.plist" --errors --output-format human-readable-text > "$TMP/log" || { cat "$TMP/log"; exit 1; }

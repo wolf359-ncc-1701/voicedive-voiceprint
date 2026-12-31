@@ -14,6 +14,8 @@ final class Ear: @unchecked Sendable {
     private var finals = "", volatile = "", volatileEnd = 0.0, changedAt = 0.0, voiceAt = 0.0, floor: Float = 0.002, peak: Float = 0
     private var samples = 0.0, rate = 16000.0, cutoff = 0.0, flushedFor = 0.0
     private(set) var running = false
+    private(set) var voiceprinting = false
+    private var gate: VoiceGate?
     private static let pause = ProcessInfo.processInfo.environment["VOICEDIVE_PAUSE"].flatMap(Double.init) ?? 0.18
     var muted = false
     private(set) var echoCancelling = false
@@ -82,7 +84,7 @@ final class Ear: @unchecked Sendable {
         let a = analyzer; Task { try? await a?.finalize(through: nil) }
     }
 
-    func start(status: @escaping @Sendable (String) -> Void) async throws {
+    func start(voiceprint: VoiceprintConfiguration? = nil, status: @escaping @Sendable (String) -> Void) async throws {
         guard !running else { return }
         #if DEBUG || FILM
         if Film.folder != nil { let f = try await prepare(status: status); running = true; Film.play(into: self, f) { [weak self] in self?.running == true }; return }
@@ -97,13 +99,20 @@ final class Ear: @unchecked Sendable {
         } catch { Log.note("voice processing unavailable") }
         let native = input.outputFormat(forBus: 0)
         guard native.sampleRate > 0, let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: native.sampleRate, channels: 1, interleaved: false), let conv = AVAudioConverter(from: mono, to: f) else { throw Failure.format }
+        let gate = voiceprint.map { configuration in
+            VoiceGate(configuration: configuration) { [weak self] buffer in self?.push(buffer, conv, f) }
+        }
+        self.gate = gate
+        voiceprinting = gate != nil
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(native.sampleRate * 0.02), format: native) { [weak self] b, _ in
             guard let self, !self.muted, let src = b.floatChannelData, let m = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: b.frameLength) else { return }
             m.frameLength = b.frameLength; memcpy(m.floatChannelData![0], src[0], Int(b.frameLength) * 4)
-            self.push(m, conv, f)
+            if let gate { gate.submit(m) } else { self.push(m, conv, f) }
         }
-        engine.prepare(); try engine.start(); running = true
-        Log.note("mic on, echo cancelling \(echoCancelling)")
+        engine.prepare()
+        do { try engine.start() } catch { gate?.finish(); self.gate = nil; voiceprinting = false; throw error }
+        running = true
+        Log.note("mic on, echo cancelling \(echoCancelling)\(voiceprinting ? ", voiceprint on" : "")")
     }
 
     func push(_ m: AVAudioPCMBuffer, _ conv: AVAudioConverter, _ f: AVAudioFormat) {
@@ -134,6 +143,7 @@ final class Ear: @unchecked Sendable {
     func stop() {
         guard running || analyzer != nil else { return }
         if running { if engine.isRunning { engine.inputNode.removeTap(onBus: 0); engine.stop() }; running = false }
+        gate?.finish(); gate = nil; voiceprinting = false
         feed?.finish(); feed = nil; results?.cancel(); results = nil
         let a = analyzer; analyzer = nil; transcriber = nil
         Task { await a?.cancelAndFinishNow() }

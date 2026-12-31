@@ -58,7 +58,7 @@
 
 OpenAI 推出的 [SkyDive](https://openai.com/index/meet-skydive/) 确实惊艳——对着电脑说话，电脑自己打开应用、点按钮、翻网页。但现实很骨感：**绝大多数人根本用不上**，因为它绑定 ChatGPT Pro / Business Premium 会员；就算买了会员，Pro 100 一周的额度全砸进去也只有约 **5 小时**（摊到每天 **43 分钟**，干听不干活也算时长），搞得每次张嘴前还得算计这句话值不值。
 
-**VoiceDive** 就是为打破这个门槛而生的：纯 Swift 零第三方依赖编写，接上你自己的 [OpenRouter](https://openrouter.ai) 按量付费，**没有月费、没有每周时长上限**，而且把官方版缺失的体验一次性补齐：
+**VoiceDive** 就是为打破这个门槛而生的：原生 Swift 编写，声纹过滤可选接入开源的 FluidAudio/CAM++；接上你自己的 [OpenRouter](https://openrouter.ai) 按量付费，**没有月费、没有每周时长上限**，而且把官方版缺失的体验一次性补齐：
 
 | 对比维度 | VoiceDive（开源版） | OpenAI 官方 SkyDive |
 | :--- | :--- | :--- |
@@ -262,7 +262,23 @@ VoiceDive 默认收到指令后回应 **「奴才遵旨」**，你可以通过�
 
 > 说话节奏也能口头调：觉得它抢话，说 *「别抢话」* 或 *「等我说完」*；嫌反应慢，说 *「反应快一点」*，它会自动调整 `停顿` 秒数（0.4–3.0 秒范围）。
 
-### 3. 自定义快脑 / 慢脑模型
+### 3. 人多时只听你的声音（本机声纹）
+
+在会议室、咖啡馆或多人办公区，可以只让 VoiceDive 听你一个人的声音：
+
+1. 点菜单栏 VoiceDive → **`我的声音` → `录入我的声纹…`**；
+2. 用平常的语气连续说 15 秒，VoiceDive 在本机提取声纹模板；
+3. 开启 **`只识别我的声音`**，下次开始会话时生效。悬浮小窗会显示 **`在听 · 只认你`**。
+
+- **完全本机**：录音只在内存中停留到生成模板，不落盘、不上传；只保存 192 维声纹特征（`~/Library/Application Support/VoiceDive/voiceprint.json`）。
+- **过滤后在识别前替换为静音**：其他人的声音不会进入系统听写器，也不会发给 OpenRouter；保留同样长度的静音，让断句和计时保持正常。
+- **可调严格度**：窗口内可调匹配门槛（默认 `0.55`）。别人被误收就调高，自己偶尔被过滤就调低。
+- **失败放行**：未录入、模型不可用或匹配过程出错时自动退回原来的全量识别，不会因为声纹组件故障而完全听不到。
+- **首次联网下载**：第一次准备声纹模型需从 Hugging Face 下载约 30 MB，之后可完全离线使用。模型与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+> 声纹用于减少旁人干扰，不是身份认证或安全边界。声音很相似、多人同时大声说话或环境极吵时仍可能误收或漏收。
+
+### 4. 自定义快脑 / 慢脑模型
 
 想换用 OpenRouter 上的其他模型？直接在终端执行 `defaults write`：
 
@@ -275,7 +291,7 @@ defaults write dev.voicedive.app slowModel "模型"
 
 ## 架构与隐私
 
-### 三层执行引擎（纯 Swift · 零第三方依赖）
+### 三层执行引擎（原生 Swift · 声纹模型按需下载）
 
 ```text
 麦克风 (Ear) ──▶ 本机语音识别 ──▶ 记忆文档拼音纠错 (Notebook)
@@ -291,7 +307,8 @@ defaults write dev.voicedive.app slowModel "模型"
 | 模块 / 用途 | 说明 / 默认配置 |
 | :--- | :--- |
 | **`Sources/DiveCore`** | 跨界面纯逻辑核心：固定口令（`Reflex`）、AI 转告（`Relay`）、红包定位（`RedPacket`）、安全闸门（`Gate`）、记忆纠错（`Notebook`）、`Q + Space` 防误触判定（`Chord`）、用量账本（`Usage`）、候选动作与断句，含完整单元测试 |
-| **`Sources/VoiceDive`** | macOS 原生应用：`Eyes`（看屏）、`Ear`（听音）、`Brain`（双脑路由）、`Hands`（操作）、`Mouth`（播报）、`Glow`（渐变蓝光圈）、`HUD`（液态玻璃小窗与实时计时）、`Welcome`（引导）、`Link`（OpenRouter 授权）、`Agent`（总控） |
+| **`Sources/VoiceDive`** | macOS 原生应用：`Eyes`（看屏）、`Ear`（听音与声纹门控）、`Brain`（双脑路由）、`Hands`（操作）、`Mouth`（播报）、`Glow`（渐变蓝光圈）、`HUD`（液态玻璃小窗与实时计时）、`Welcome`（引导）、`Link`（OpenRouter 授权）、`Agent`（总控） |
+| **可选声纹模型** | FluidAudio + CAM++：短语音片段在本机转为 192 维特征并做余弦相似度匹配；不参与固定命令、屏幕理解或云端模型推理 |
 | **默认快脑** | `perplexity/guardian-1-decider`（备用：`nvidia/nemotron-3.5-decision-8b`、`cloudflare/clef-flash`、`subquadratic/subq-snap-1.3`） |
 | **默认慢脑** | `qwen/qwen3.8-flash` |
 
@@ -301,7 +318,7 @@ defaults write dev.voicedive.app slowModel "模型"
 
 | 数据去向 | 具体内容 |
 | :--- | :--- |
-| **绝对留在这台 Mac 上** | 麦克风录音、本机语音识别、本地 OCR 与屏幕流、TTS 语音播报、仅记录耗时与计数的日志（`~/Library/Logs/VoiceDive.log`）、每日数字用量统计（`~/Library/Application Support/VoiceDive/usage.json`）、OpenRouter 密钥（存 macOS 钥匙串） |
+| **绝对留在这台 Mac 上** | 麦克风录音、本机语音识别、声纹模板与逐块匹配结果、本地 OCR 与屏幕流、TTS 语音播报、仅记录耗时与计数的日志（`~/Library/Logs/VoiceDive.log`）、每日数字用量统计（`~/Library/Application Support/VoiceDive/usage.json`）、OpenRouter 密钥（存 macOS 钥匙串） |
 | **仅非本地指令时发给 OpenRouter** | 识别出的文字与最近几轮对话、当前窗口按钮与文字（**包含聊天内容**，需要视觉定位时附当前窗口截图）、其他窗口标题、记忆文档内容 |
 
 **硬编码本地安全规则（`Gate.swift`，模型无法绕过）：**

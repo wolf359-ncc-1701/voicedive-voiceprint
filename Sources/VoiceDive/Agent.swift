@@ -30,7 +30,7 @@ import DiveCore
     private var permissionTimer: Timer?, saved = 0.0
     private var warmer: Task<Void, Never>?
 
-    let apps = AppIndex(), brain = Brain(), eyes = Eyes(), ear = Ear(), mouth = Mouth(), memory = Memory()
+    let apps = AppIndex(), brain = Brain(), eyes = Eyes(), ear = Ear(), mouth = Mouth(), memory = Memory(), voiceprint = Voiceprint.shared
     private var fixed = (raw: "", text: "")
     lazy var hands = Hands(apps: apps)
     private var ends = Endpointer()
@@ -93,7 +93,7 @@ import DiveCore
             await before?.value
             if !Task.isCancelled { do { try await eyes.start() } catch { Log.note("eyes failed \(error.localizedDescription)") } }
             var ok = true
-            do { try await ear.start { s in Task { @MainActor in self.reply = s } } } catch { ok = false; if !Task.isCancelled { deaf = true; reply = L("听不到：\(error.localizedDescription)。可以打字。", "I can’t hear you: \(error.localizedDescription). You can type instead."); Log.note("ear failed \(error.localizedDescription)") } }
+            do { try await ear.start(voiceprint: voiceprint.configuration) { s in Task { @MainActor in self.reply = s } } } catch { ok = false; if !Task.isCancelled { deaf = true; reply = L("听不到：\(error.localizedDescription)。可以打字。", "I can’t hear you: \(error.localizedDescription). You can type instead."); Log.note("ear failed \(error.localizedDescription)") } }
             // Closed while still opening: end() ran before the microphone and the screen came on, so they go off here.
             if Task.isCancelled { ear.stop(); eyes.stop(); return }
             mode = .listening

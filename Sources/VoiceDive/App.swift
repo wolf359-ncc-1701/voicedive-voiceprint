@@ -6,13 +6,14 @@ import DiveCore
 @MainActor final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let agent = Agent()
     lazy var setup = Setup(agent.brain)
-    var panel: Panel!, item: NSStatusItem!, welcome: WelcomeWindow?, hotkey: Hotkey!, watch: Any?
+    var panel: Panel!, item: NSStatusItem!, welcome: WelcomeWindow?, voiceprintWindow: VoiceprintWindow?, hotkey: Hotkey!, watch: Any?
     private func entry(_ a: Selector?, _ key: String = "") -> NSMenuItem { let i = NSMenuItem(title: "", action: a, keyEquivalent: key); i.target = self; return i }
     private lazy var talk = entry(#selector(toggle))
     private lazy var window = entry(#selector(showOrHide))
     private lazy var voice = entry(#selector(speak))
     private lazy var ack = entry(nil)
     private lazy var ask = entry(#selector(askFirst))
+    private lazy var voiceprint = entry(nil)
     private lazy var memory = entry(#selector(openMemory))
     private lazy var set = entry(#selector(openSetup))
     private lazy var language = entry(nil)
@@ -29,16 +30,17 @@ import DiveCore
         panel = Panel { HUD(agent: agent, place: $0, start: { [weak self] in self?.toggle() }, setUp: { [weak self] in self?.openSetup() }) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength); item.button?.image = Look.menuBar(on: false)
         let m = NSMenu(); m.delegate = self; m.autoenablesItems = false
-        for i in [talk, .separator(), window, voice, ack, ask, .separator(), memory, set, language, .separator(), stats, quit] { m.addItem(i) }
+        for i in [talk, .separator(), window, voice, ack, ask, voiceprint, .separator(), memory, set, language, .separator(), stats, quit] { m.addItem(i) }
         item.menu = m
         hotkey = Hotkey { [weak self] in MainActor.assumeIsolated { self?.toggle() } }
         watch = agent.$mode.map { $0 != .off }.removeDuplicates().sink { [weak self] on in self?.item.button?.image = Look.menuBar(on: on) }
+        agent.voiceprint.prepareIfNeeded()
         if !Setup.finished, Permission.missing.isEmpty, agent.brain.key != nil { Setup.finished = true }   // set up by an earlier version
         guard Setup.finished else { openSetup(); return }
         panel.show()   // stays when a session ends; only the menu puts it away
         if !CommandLine.arguments.contains("--quiet") { toggle() }   // an update in the background must not switch the microphone on
     }
-    func applicationWillTerminate(_ n: Notification) { if agent.mode != .off { agent.end() } }   // the last minutes count as well
+    func applicationWillTerminate(_ n: Notification) { agent.voiceprint.cancelEnrollment(); if agent.mode != .off { agent.end() } }   // the last minutes count as well
     /// Opening the app again brings back whatever window belongs on the screen.
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { if let w = welcome { w.makeKeyAndOrderFront(nil) } else if Setup.finished { panel.show() } else { openSetup() }; return false }
 
@@ -49,6 +51,16 @@ import DiveCore
         ack.title = L("应声：\(now)", "Answers With “\(now)”"); ack.submenu = list((Notebook.acks.contains(now) ? [] : [now]) + Notebook.acks, chosen: now, #selector(pickAck)); ack.submenu?.addItem(.separator())
         let other = entry(#selector(writeAck)); other.title = L("自己写一句…", "Something Else…"); ack.submenu?.addItem(other)
         language.title = L("语言 Language", "Language 语言"); language.submenu = list(Lang.allCases.map(\.name), chosen: Lang.current.name, #selector(pickLanguage))
+        let hasVoice = agent.voiceprint.profile != nil
+        voiceprint.title = L("我的声音", "My Voice")
+        let vm = NSMenu(); vm.autoenablesItems = false
+        let enroll = entry(#selector(openVoiceprint)); enroll.title = hasVoice ? L("声纹设置…", "Voiceprint Settings…") : L("录入我的声纹…", "Enroll My Voice…"); vm.addItem(enroll)
+        let only = entry(#selector(toggleVoiceprint)); only.title = L("只识别我的声音", "Only Recognize My Voice"); only.state = hasVoice && agent.voiceprint.enabled ? .on : .off; only.isEnabled = hasVoice; vm.addItem(only)
+        if hasVoice {
+            vm.addItem(.separator())
+            let remove = entry(#selector(removeVoiceprint)); remove.title = L("删除本机声纹…", "Delete Voiceprint…"); vm.addItem(remove)
+        }
+        voiceprint.submenu = vm
         window.state = panel.isVisible ? .on : .off; voice.state = agent.silent ? .off : .on; ask.state = agent.askFirst ? .on : .off
         let sums = [(L("今天", "Today"), agent.ledger.total(days: 1)), (L("最近 7 天", "Last 7 Days"), agent.ledger.total(days: 7)), (L("全部", "All Time"), agent.ledger.total())].map { ($0, $1.summary) }, on = agent.mode != .off
         let m = NSMenu(); m.autoenablesItems = false; stats.title = L("用量统计", "Statistics"); stats.submenu = m
@@ -97,6 +109,36 @@ import DiveCore
     @objc func askFirst() { agent.askFirst.toggle() }
     @objc func openMemory() { agent.memory.open() }
     @objc func speak() { agent.speak(agent.silent) }
+    @objc func openVoiceprint() {
+        if agent.mode != .off { agent.end() }
+        if let w = voiceprintWindow { NSApp.activate(); w.makeKeyAndOrderFront(nil); return }
+        agent.voiceprint.resetPhase()
+        let w = VoiceprintWindow(agent.voiceprint)
+        w.closed = { [weak self] in
+            guard let self else { return }
+            self.agent.voiceprint.cancelEnrollment()
+            self.voiceprintWindow = nil
+            NSApp.setActivationPolicy(.accessory)
+            if Setup.finished { self.panel.show() }
+        }
+        voiceprintWindow = w
+        NSApp.setActivationPolicy(.regular); NSApp.activate(); w.makeKeyAndOrderFront(nil)
+    }
+    @objc func toggleVoiceprint() {
+        guard agent.voiceprint.profile != nil else { openVoiceprint(); return }
+        agent.voiceprint.setEnabled(!agent.voiceprint.enabled)
+    }
+    @objc func removeVoiceprint() {
+        guard agent.voiceprint.profile != nil else { return }
+        let a = NSAlert()
+        a.messageText = L("删除本机声纹？", "Delete the local voiceprint?")
+        a.informativeText = L("删除后，“只识别我的声音”会关闭，可以随时重新录入。", "This turns off “Only Recognize My Voice”. You can enroll again at any time.")
+        a.addButton(withTitle: L("删除", "Delete")); a.addButton(withTitle: L("取消", "Cancel"))
+        NSApp.activate()
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        if agent.mode != .off { agent.end() }
+        agent.voiceprint.removeProfile()
+    }
 
     /// Without an Edit menu ⌘V does nothing, and a key has to be pasted.
     static func mainMenu() -> NSMenu {

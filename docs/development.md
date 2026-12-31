@@ -25,10 +25,17 @@ defaults write dev.voicedive.app fastModels -array "模型一" "模型二"
 defaults write dev.voicedive.app slowModel "模型"
 ```
 
-代码分两部分，没有第三方依赖：
+代码分两部分。`DiveCore` 没有第三方依赖；`VoiceDive` 只在可选的本机声纹门控里使用 FluidAudio：
 
 - `Sources/DiveCore`：不依赖界面的逻辑，包括口令、转告、候选动作、安全规则、记忆和断句，有单元测试。
-- `Sources/VoiceDive`：应用本身。`Eyes` 看、`Ear` 听、`Brain` 想、`Hands` 动手、`Mouth` 说、`Glow` 光边、`HUD` 小窗、`Welcome` 首次引导、`Link` 连接 OpenRouter、`Agent` 调度。
+- `Sources/VoiceDive`：应用本身。`Eyes` 看、`Ear` 听、`Brain` 想、`Hands` 动手、`Mouth` 说、`Glow` 光边、`HUD` 小窗、`Welcome` 首次引导、`Link` 连接 OpenRouter、`Agent` 调度、`Voiceprint` 注册和匹配本机声纹。
+
+声纹使用 FluidAudio 的 CAM++ 模型。首次注册或启用时才从 Hugging Face 下载到 `~/Library/Application Support/FluidAudio/Models`；录音不落盘，只把 192 维模板写到 `~/Library/Application Support/VoiceDive/voiceprint.json`。下面的探针可以下载模型并比较不同录音的余弦相似度：
+
+```sh
+.build/debug/VoiceDive --probe-voiceprint "我=我的录音.wav" "别人=别人的录音.wav"
+.build/debug/VoiceDive --probe-voiceprint @我的录音.wav 待测长录音.wav   # 按 1 秒分块
+```
 
 ## 安全规则
 

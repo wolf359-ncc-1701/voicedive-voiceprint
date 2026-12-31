@@ -12,6 +12,9 @@ if args.contains("--set-key") {
 } else if let i = args.firstIndex(of: "--probe-asr"), args.count > i + 1 {
     Task { do { try await Ear.probe(args[i + 1], expecting: Array(args[(i + 2)...])) } catch { print("failed: \(error)") }; exit(0) }
     RunLoop.main.run()
+} else if let i = args.firstIndex(of: "--probe-voiceprint"), args.count > i + 1 {
+    Task { await Voiceprint.probe(Array(args[(i + 1)...])); exit(0) }
+    RunLoop.main.run()
 } else if args.contains("--probe-spots") {   // geometry only: where a scroll would go in each open app
     MainActor.assumeIsolated {
         let app = NSApplication.shared; app.setActivationPolicy(.prohibited); let eyes = Eyes()
