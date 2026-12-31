@@ -72,7 +72,7 @@ struct VoiceprintView: View {
     private func enrolled(_ profile: VoiceprintProfile) -> some View {
         let when = profile.createdAt.formatted(date: .abbreviated, time: .shortened)
         let active = String(format: "%.1f", profile.activeSeconds)
-        VStack(spacing: 15) {
+        return VStack(spacing: 15) {
             HStack(spacing: 12) {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 34)).foregroundStyle(.green)
                 VStack(alignment: .leading, spacing: 2) {
