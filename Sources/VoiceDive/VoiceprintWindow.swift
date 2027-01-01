@@ -6,20 +6,29 @@ struct VoiceprintView: View {
     let close: () -> Void
     @State private var confirmRemove = false
 
+    private var heroMode: BlossomMode {
+        switch model.phase {
+        case .preparing, .processing: .thinking
+        case .recording: .listening
+        case .failed: .asking
+        case .done, .idle: .ready
+        }
+    }
+
     var body: some View {
         ZStack {
             Ocean()
             VStack(spacing: 18) {
-                VStack(spacing: 6) {
-                    Image(systemName: "person.wave.2.fill").font(.system(size: 34, weight: .semibold)).foregroundStyle(.white)
-                    Text(L("我的声纹", "My Voice")).font(.system(size: 28, weight: .bold)).foregroundStyle(.white)
-                    Text(L("人多的时候，只听你的声音", "In a crowd, hear only you")).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.72))
+                VStack(spacing: 3) {
+                    Blossom(mode: heroMode, size: 76)
+                    Text(L("我的声纹", "My Voice")).font(.system(size: 27, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+                    Text(L("人多的时候，只听你的声音", "In a crowd, hear only you")).font(.system(size: 14, weight: .medium, design: .rounded)).foregroundStyle(.white.opacity(0.7))
                 }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 Text(L("声纹只保存在这台 Mac 上，只保存数学特征，不保存录音，也不会上传。", "Your voiceprint stays on this Mac. Only a mathematical template is saved, never the recording."))
                     .font(.system(size: 11)).foregroundStyle(.white.opacity(0.58)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
-            }.padding(.horizontal, 38).padding(.top, 36).padding(.bottom, 24)
-        }.frame(width: 500, height: 510)
+            }.padding(.horizontal, 38).padding(.top, 24).padding(.bottom, 22)
+        }.frame(width: 500, height: 560)
         .confirmationDialog(L("删除本机声纹？", "Delete the voiceprint?"), isPresented: $confirmRemove) {
             Button(L("删除声纹", "Delete Voiceprint"), role: .destructive) { model.removeProfile() }
             Button(L("取消", "Cancel"), role: .cancel) {}
@@ -94,7 +103,7 @@ struct VoiceprintView: View {
                     Text(L("宽松", "Lenient")); Spacer(); Text(L("严格", "Strict"))
                 }.font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
                 Text(L("别人被误收时调高；自己偶尔被过滤时调低。下一次开始会话生效。", "Raise it if other voices get through; lower it if your own voice is missed. Applies to the next session.")).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center).padding(.top, 3)
-            }.padding(14).background(.black.opacity(0.16), in: .rect(cornerRadius: 8))
+            }.padding(14).background(.ultraThinMaterial, in: .rect(cornerRadius: 14)).overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.16), lineWidth: 0.8) }
             HStack(spacing: 12) {
                 Button(L("重新录入", "Enroll Again")) { model.startEnrollment() }.buttonStyle(Pill(quiet: true))
                 Button(L("删除声纹", "Delete Voiceprint")) { confirmRemove = true }.buttonStyle(Pill(quiet: true))
@@ -114,7 +123,7 @@ struct VoiceprintView: View {
 final class VoiceprintWindow: NSWindow, NSWindowDelegate {
     var closed: () -> Void = {}
     init(_ model: Voiceprint) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 500, height: 510), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 500, height: 560), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         titlebarAppearsTransparent = true; titleVisibility = .hidden; title = "VoiceDive"
         isMovableByWindowBackground = true; isReleasedWhenClosed = false; appearance = NSAppearance(named: .darkAqua)
         standardWindowButton(.miniaturizeButton)?.isHidden = true

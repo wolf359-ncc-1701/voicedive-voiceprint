@@ -21,7 +21,7 @@ import ScreenCaptureKit
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let v = NSView(); v.wantsLayer = true; window.contentView = v; v.layer?.addSublayer(light)
         func c(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: 1) }
-        let blue = c(0.06, 0.55, 1), deep = c(0.02, 0.47, 0.98), sky = c(0.24, 0.68, 1), ice = c(0.56, 0.85, 1)
+        let blue = c(0.208, 0.400, 0.941), deep = c(0.102, 0.169, 0.447), sky = c(0.655, 0.769, 1), ice = c(0.851, 0.925, 1)
         colours.type = .conic; colours.startPoint = CGPoint(x: 0.5, y: 0.5); colours.endPoint = CGPoint(x: 0.5, y: 0)
         colours.colors = [blue, sky, ice, sky, blue, deep, blue, sky, blue, deep, blue]
         light.addSublayer(colours); light.mask = edge; edge.contentsScale = 2

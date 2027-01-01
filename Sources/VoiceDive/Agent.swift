@@ -4,11 +4,31 @@ import DiveCore
 /// Runs a session: listens, routes each sentence to a lane, acts, then looks at the screen again.
 @MainActor final class Agent: ObservableObject {
     enum Mode { case off, starting, listening, thinking, acting, asking }
+    struct SurfaceLabel: Identifiable, Equatable {
+        enum Tone: Equatable { case activity, success, warning }
+        let id = UUID()
+        let text: String
+        let tone: Tone
+    }
+    struct Transcript: Identifiable, Equatable {
+        enum Kind: Equatable { case answer, annotation, clarification }
+        let id = UUID()
+        let text: String
+        let kind: Kind
+    }
+    private enum SurfacePolicy {
+        case automatic
+        case text(Transcript.Kind)
+    }
     @Published var mode = Mode.off { didSet { if mode == .acting { if hands.rehearse == nil { glow.show() } } else if mode != .thinking { glow.hide() } } }
     private let glow = Glow(Eyes.frontFrame)
     @Published var heard = ""
     @Published var reply = ""
     @Published var question: String?
+    /// The only visible text during an ordinary action: a short summary of the current step or its outcome.
+    @Published private(set) var surfaceLabel: SurfaceLabel?
+    /// Answers, annotation/drawing replies and clarification questions materialize as typed text.
+    @Published private(set) var transcript: Transcript?
     @Published var muted = false { didSet { ear.muted = muted; if muted { ear.consume() } } }
     @Published var silent = false { didSet { mouth.enabled = !silent } }   // the user has turned spoken replies off
     /// Time, tokens and money of this session, or of the last one after it is closed.
@@ -46,6 +66,8 @@ import DiveCore
     private var aheadDone: (text: String, decision: Decision)?
     private var answer: CheckedContinuation<Bool, Never>?
     private var lastAction: Action?, lastGoal: String?
+    private var surfacePolicy = SurfacePolicy.automatic
+    private var labelTask: Task<Void, Never>?
     private var justTyped = false
     private var monitors: [Any] = []
     private var lastEscape = 0.0
@@ -63,6 +85,71 @@ import DiveCore
 
     init() { brain.onUse = { [weak self] u in Task { @MainActor in guard let self else { return }; self.enter(u); if self.counted == nil { self.keep() } } } }
 
+    private func clearSurface() {
+        labelTask?.cancel()
+        labelTask = nil
+        surfaceLabel = nil
+        transcript = nil
+    }
+    private func showLabel(_ text: String, tone: SurfaceLabel.Tone = .activity, clearAfter: Double? = nil) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        labelTask?.cancel()
+        let item = SurfaceLabel(text: String(clean.prefix(32)), tone: tone)
+        surfaceLabel = item
+        guard let clearAfter else { return }
+        labelTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(clearAfter))
+            guard !Task.isCancelled, self?.surfaceLabel?.id == item.id else { return }
+            self?.surfaceLabel = nil
+        }
+    }
+    private func showTranscript(_ text: String, kind: Transcript.Kind) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        labelTask?.cancel()
+        labelTask = nil
+        transcript = Transcript(text: clean, kind: kind)
+    }
+    private func looksLikeClarification(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count <= 100 else { return false }
+        return t.hasSuffix("?") || t.hasSuffix("？") || t.contains("你是想") || t.contains("哪一") || t.contains("哪一个") || t.lowercased().contains("which one") || t.lowercased().contains("what do you mean")
+    }
+    private func present(_ text: String, forced: Transcript.Kind? = nil) {
+        if let forced {
+            showTranscript(text, kind: forced)
+            return
+        }
+        switch surfacePolicy {
+        case .text(let kind):
+            showTranscript(text, kind: kind)
+        case .automatic:
+            if looksLikeClarification(text) {
+                showTranscript(text, kind: .clarification)
+            } else if steps == 0 {
+                showTranscript(text, kind: .answer)
+            } else {
+                showLabel(text, tone: .success, clearAfter: 2.4)
+            }
+        }
+    }
+    private func policy(for intent: SurfaceIntent) -> SurfacePolicy {
+        switch intent {
+        case .action: return .automatic
+        case .answer: return .text(.answer)
+        case .annotation: return .text(.annotation)
+        case .clarification: return .text(.clarification)
+        }
+    }
+    /// Sets one rendered state directly. Used by `--gallery` and panel checks.
+    func preview(mode: Mode, label: String? = nil, labelTone: SurfaceLabel.Tone = .activity, transcript text: String? = nil, kind: Transcript.Kind = .answer) {
+        self.mode = mode
+        clearSurface()
+        if let label { showLabel(label, tone: labelTone) }
+        if let text { showTranscript(text, kind: kind) }
+    }
+
     /// Puts what a model took, and the time that has gone by, on the bill of this session and of this day.
     private func enter(_ u: Usage = Usage()) {
         var u = u
@@ -77,6 +164,7 @@ import DiveCore
 
     func begin() {
         guard mode == .off else { return }
+        clearSurface(); surfacePolicy = .automatic; steps = 0
         used = Usage(sessions: 1); ledger.add(used); counted = CACurrentMediaTime(); saved = CACurrentMediaTime()
         mode = .starting; reply = L("正在准备…", "Getting ready…"); heard = ""; deaf = false
         let nth = UserDefaults.standard.integer(forKey: "sessions"); if nth < 5 { UserDefaults.standard.set(nth + 1, forKey: "sessions") }; hints = nth < 5
@@ -93,7 +181,7 @@ import DiveCore
             await before?.value
             if !Task.isCancelled { do { try await eyes.start() } catch { Log.note("eyes failed \(error.localizedDescription)") } }
             var ok = true
-            do { try await ear.start(voiceprint: voiceprint.configuration) { s in Task { @MainActor in self.reply = s } } } catch { ok = false; if !Task.isCancelled { deaf = true; reply = L("听不到：\(error.localizedDescription)。可以打字。", "I can’t hear you: \(error.localizedDescription). You can type instead."); Log.note("ear failed \(error.localizedDescription)") } }
+            do { try await ear.start(voiceprint: voiceprint.configuration) { s in Task { @MainActor in self.reply = s } } } catch { ok = false; if !Task.isCancelled { deaf = true; let message = L("听不到：\(error.localizedDescription)。可以打字。", "I can’t hear you: \(error.localizedDescription). You can type instead."); reply = message; showTranscript(message, kind: .clarification); Log.note("ear failed \(error.localizedDescription)") } }
             // Closed while still opening: end() ran before the microphone and the screen came on, so they go off here.
             if Task.isCancelled { ear.stop(); eyes.stop(); return }
             mode = .listening
@@ -120,6 +208,7 @@ import DiveCore
         for m in monitors { NSEvent.removeMonitor(m) }; monitors = []
         if counted != nil { enter(); counted = nil; keep(); Log.note("session lasted \(used.clock), \(used.tokens) tokens") }
         mode = .off; heard = ""; turns = []
+        clearSurface(); surfacePolicy = .automatic
     }
 
     /// Stops everything in flight: queued input, speech, model requests, pending confirmation.
@@ -127,6 +216,7 @@ import DiveCore
         hands.stop(); mouth.stop(); task?.cancel(); task = nil; ahead?.work.cancel(); ahead = nil; aheadDone = nil; aheadTalk?.talk.cancel(); aheadTalk = nil; carry = ""; committed = nil
         settle(false)
         if mode != .off, mode != .starting { mode = .listening }
+        if mode != .off { showLabel(L("已停手", "Stopped"), tone: .warning, clearAfter: 1.6) }
     }
 
     private func watchUser() {
@@ -139,7 +229,12 @@ import DiveCore
                     self.mouth.stop()
                     if CACurrentMediaTime() - self.lastEscape < 1 { self.halt(); self.reply = L("停了", "Stopped") }
                     self.lastEscape = CACurrentMediaTime()
-                } else if self.mode == .acting || self.mode == .thinking, self.task != nil { self.halt(); self.reply = L("你来，我停手了。说“继续”我再接着做", "Over to you. Say “continue” and I’ll carry on") }
+                } else if self.mode == .acting || self.mode == .thinking, self.task != nil {
+                    self.halt()
+                    let message = L("已交还控制。说“继续”我再接着做", "Over to you. Say “continue” and I’ll carry on")
+                    self.reply = message
+                    self.showLabel(message, tone: .warning, clearAfter: 2.4)
+                }
             }
         } as Any)
     }
@@ -222,6 +317,7 @@ import DiveCore
         guard !Reflex.normalize(h.text).isEmpty else { return }
         if mouth.isEcho(h.text) { if now - h.changedAt > 0.8 { ear.consume(); Log.note("own voice skipped") }; return }
         if mouth.isSpeaking { mouth.stop() }   // the person started talking
+        if task == nil, transcript != nil { transcript = nil }   // a new utterance dismisses the previous text before it commits
         let silence = now - h.voiceAt
         let stable = now - h.changedAt + (h.settled && silence > 0.15 ? 0.12 : 0)   // finalised text will not change by itself
         // Stopping is never joined to the sentence before it and needs the least quiet.
@@ -296,6 +392,8 @@ import DiveCore
     /// Every sentence is meant for the app: it is always acknowledged and always acted on or answered.
     func submit(_ text: String, spoken: Bool = false) {
         memory.reload()
+        clearSurface(); steps = 0
+        surfacePolicy = policy(for: SurfaceIntent.classify(text))
         // First of all, because the message may sound like something for this app: "让 Claude 反应快一点".
         if let m = passOn(tidy(text)) { heard = tidy(text); relay(m); return }
         if let (a, b) = Notebook.different(tidy(text)), let x = called(a), let y = called(b), x != y { heard = tidy(text); finish(memory.edit { $0.keepApart(x, y) } ? L("记住了，\(x) 和 \(y) 是两个应用", "Got it: \(x) and \(y) are two different apps") : L("这条没记下来", "I could not note that down")); return }
@@ -310,8 +408,15 @@ import DiveCore
         if let w = memory.book.namedToForget(text) { heard = text; finish(memory.edit { $0.forget("\(w.heard) = \(w.means)") != nil } ? L("忘掉了：\(w.heard)", "Forgotten: \(w.heard)") : L("没忘成，再说一遍", "That didn’t work. Say it again")); return }
         let text = tidy(text)
         heard = text
+        surfacePolicy = policy(for: SurfaceIntent.classify(text))
         if ["打开记忆文档", "打开你的记忆", "看看你的记忆", "打开记忆", "openthememorydocument", "openyourmemory", "showmeyourmemory", "openmemory"].contains(Reflex.normalize(text)) { memory.open(); finish(L("记忆在这里", "Here is my memory")); return }
-        if Reflex.isFiller(text) { if task == nil { reply = L("我在，你说", "I’m here, go on") }; return }
+        if Reflex.isFiller(text) {
+            if task == nil {
+                let message = L("我在，你说", "I’m here, go on")
+                reply = message; showTranscript(message, kind: .clarification)
+            }
+            return
+        }
         if let r = Reflex.match(text, windows: eyes.state.windows, resolveApp: called) {
             switch r.command {
             case .confirm where answer == nil && before(text).isEmpty: finish(L("我在，要做什么？", "I’m here. What shall I do?")); return
@@ -319,7 +424,7 @@ import DiveCore
             default: return reflex(r.command)
             }
         }
-        guard brain.key != nil else { finish(L("还没连接模型，只听得懂固定口令", "No model connected, so only fixed phrases work")); return }
+        guard brain.key != nil else { finish(L("还没连接模型，只听得懂固定口令", "No model connected, so only fixed phrases work"), forced: .clarification); return }
         let early = ahead?.text == text ? ahead : nil, known = aheadDone?.text == text ? aheadDone?.decision : nil
         let begun = aheadTalk?.text == text ? aheadTalk?.talk : nil
         if begun == nil { aheadTalk?.talk.cancel() }
@@ -356,7 +461,10 @@ import DiveCore
         switch c {
         case .stop: halt(); finish(L("停了", "Stopped"))
         case .endSession: reply = L("好，有事再叫我", "Bye. Call me any time"); end(); mouth.say(reply)
-        case .mute: muted = true; reply = L("已静音，点麦克风图标恢复", "Muted. Click the microphone to unmute"); mouth.say(L("静音了", "Muted"))
+        case .mute:
+            muted = true
+            let message = L("已静音", "Muted")
+            reply = message; showLabel(message, tone: .warning, clearAfter: 1.8); mouth.say(message)
         case .voice(let on): speak(on)
         case .confirm: acknowledge(); settle(true)
         case .cancel: if answer != nil { settle(false) } else { halt(); finish(L("好，不做了", "OK, cancelled")) }
@@ -366,7 +474,9 @@ import DiveCore
         }
     }
     private func fire(_ a: Action) {
-        let c = CACurrentMediaTime(); closed = false; acknowledge(); reply = a.summary; turns = turns.suffix(5) + [Turn(heard: heard, did: [a.summary])]
+        let c = CACurrentMediaTime(); closed = false; acknowledge(); reply = a.summary
+        showLabel(a.summary, tone: .activity)
+        turns = turns.suffix(5) + [Turn(heard: heard, did: [a.summary])]
         task = Task {
             mode = .acting; let ok = await act(a, said: true, risk: 0); Log.note("reflex done \(Int((CACurrentMediaTime() - c) * 1000)) ms")
             if ok, let s = a.outcome {
@@ -413,7 +523,9 @@ import DiveCore
         let c = CACurrentMediaTime(), who = m.agent.map(Relay.shown) ?? eyes.state.app
         goal = heard; acted = false; justTyped = false; turns = turns.suffix(5) + [Turn(heard: heard)]; acknowledge()
         task = Task {
-            mode = .acting; reply = L("转告 \(who)…", "Telling \(who)…")
+            mode = .acting
+            let label = L("转告 \(who)", "Telling \(who)")
+            reply = label; showLabel(label, tone: .activity)
             if await deliver(m, who) { finish(L("跟 \(who) 说了", "Told \(who)")); Log.note("relayed in \(Int((CACurrentMediaTime() - c) * 1000)) ms") }
             if !Task.isCancelled { mode = .listening; task = nil }
         }
@@ -471,7 +583,9 @@ import DiveCore
         hands.stop(); task?.cancel(); settle(false)
         let c = CACurrentMediaTime(); goal = heard; acted = false; justTyped = false; turns = turns.suffix(5) + [Turn(heard: heard)]; acknowledge()
         task = Task {
-            mode = .acting; reply = L("找红包…", "Looking for a red packet…")
+            mode = .acting
+            let label = L("找红包", "Finding a red packet")
+            reply = label; showLabel(label, tone: .activity)
             if let s = await packet() { finish(s); Log.note("red packet \(Int((CACurrentMediaTime() - c) * 1000)) ms") }
             if !Task.isCancelled { mode = .listening; task = nil }
         }
@@ -525,6 +639,7 @@ import DiveCore
         guard !Task.isCancelled, e == hands.current else { return false }
         if !acked { acknowledge() }   // it sounded like a question, but there is something to do
         mode = .acting; reply = a.summary; acted = true
+        showLabel(a.summary, tone: .activity)
         let ok: Bool
         if case .scroll(let n) = a, !dry { ok = await scroll(n, e) } else if case .click(let i) = a, i.kind == "输入框", !dry { ok = await enter(i, a, e) } else { ok = await hands.perform(a, epoch: e) }
         if case .scroll(let n) = a, !ok { if e == hands.current { finish(n > 0 ? L("滑不动了，可能到底了", "It won’t scroll further. This may be the end") : L("滑不动了，可能到顶了", "It won’t scroll further. This may be the top")) }; return false }
@@ -581,10 +696,17 @@ import DiveCore
         return ok
     }
     private func confirm(_ what: String) async -> Bool {
-        settle(false); mode = .asking; question = what; mouth.say(L("要\(what)吗？", "\(what)?"), interrupt: true)
+        settle(false); mode = .asking; question = what
+        let prompt = L("要\(what)吗？", "\(what)?")
+        reply = prompt; showTranscript(prompt, kind: .clarification)
+        mouth.say(prompt, interrupt: true)
         return await withCheckedContinuation { answer = $0 }
     }
-    func settle(_ yes: Bool) { question = nil; let a = answer; answer = nil; a?.resume(returning: yes) }
+    func settle(_ yes: Bool) {
+        question = nil
+        if transcript?.kind == .clarification { transcript = nil }
+        let a = answer; answer = nil; a?.resume(returning: yes)
+    }
 
     /// Waits until the screen changes and settles, or gives up after `limit`.
     private func screenChange(after v: Int, limit: Double = 1.6) async {
@@ -592,7 +714,10 @@ import DiveCore
         while eyes.state.version == v, CACurrentMediaTime() < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(25)) }
     }
 
-    private func finish(_ s: String, speak: Bool = true) { reply = s; record(s); if speak { closed = true; mouth.say(s) } }
+    private func finish(_ s: String, speak: Bool = true, forced: Transcript.Kind? = nil) {
+        reply = s; record(s); present(s, forced: forced)
+        if speak { closed = true; mouth.say(s) }
+    }
 
     private func run(_ goal: String, _ early: Task<Decision?, Never>?, _ spare: Brain.Talk?) async {
         let t0 = CACurrentMediaTime(); steps = 0

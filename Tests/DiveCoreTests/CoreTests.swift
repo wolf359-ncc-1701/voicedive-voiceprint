@@ -35,6 +35,43 @@ private func item(_ kind: String, _ name: String, secure: Bool = false) -> Scree
     }
 }
 
+@Suite struct SurfaceIntentTests {
+    @Test func ordinaryActionsStayQuiet() {
+        for s in ["打开微信", "往下滑", "把音量调大", "给李娜发消息说我晚点到", "Open Notes", "scroll down"] {
+            #expect(SurfaceIntent.classify(s) == .action, "\(s)")
+        }
+    }
+
+    @Test func questionsNeedTextOnScreen() {
+        for s in ["他刚才说了什么？", "现在几点了", "为什么打不开", "What did she say?", "Can you hear me?"] {
+            #expect(SurfaceIntent.classify(s) == .answer, "\(s)")
+        }
+        // A polite action request is still an action, not a question.
+        for s in ["能不能帮我打开微信", "可以帮我写首诗吗？", "Can you open Notes?"] {
+            #expect(SurfaceIntent.classify(s) == .action, "\(s)")
+        }
+    }
+
+    @Test func annotationAndDrawingAreExplicitTextModes() {
+        for s in ["把这句标出来", "圈一下第三行", "帮我画一个箭头", "给这张图加批注", "draw a diagram", "highlight this paragraph", "circle that button"] {
+            #expect(SurfaceIntent.classify(s) == .annotation, "\(s)")
+        }
+        for s in ["打开绘图软件", "下载一个画图应用", "Open Preview"] {
+            #expect(SurfaceIntent.classify(s) != .annotation, "\(s)")
+        }
+    }
+
+    @Test func unclearReferencesAskOnScreen() {
+        for s in ["弄一下这个", "那个怎么办", "改一下它", "fix it", "do that"] {
+            #expect(SurfaceIntent.classify(s) == .clarification, "\(s)")
+        }
+        // Follow-up reflexes are resolved by the agent before being called ambiguous.
+        for s in ["继续", "再来一次", "取消"] {
+            #expect(SurfaceIntent.classify(s) == .action, "\(s)")
+        }
+    }
+}
+
 @Suite struct GateTests {
     @Test(arguments: ["发送", "删除", "立即购买", "确认付款", "移到废纸篓", "提交订单", "Send", "Delete", "Place Order", "Pay now", "放弃所有更改", "视频通话", "Log out", "Discard changes"])
     func riskyButtonsAsk(_ n: String) {

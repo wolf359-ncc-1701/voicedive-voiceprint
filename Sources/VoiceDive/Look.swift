@@ -3,7 +3,13 @@ import SwiftUI
 
 /// The shapes and colours shared by the small window, the welcome window and the menu bar.
 enum Look {
-    static let blue = Color(red: 0.06, green: 0.55, blue: 1), sky = Color(red: 0.36, green: 0.74, blue: 1), deep = Color(red: 0.02, green: 0.40, blue: 0.92)
+    static let abyss = Color(red: 0.030, green: 0.048, blue: 0.112)
+    static let indigo = Color(red: 0.105, green: 0.145, blue: 0.345)
+    static let blue = Color(red: 0.208, green: 0.400, blue: 0.941)
+    static let sky = Color(red: 0.655, green: 0.769, blue: 1.000)
+    static let deep = Color(red: 0.102, green: 0.169, blue: 0.447)
+    static let ice = Color(red: 0.851, green: 0.925, blue: 1.000)
+    static let horizon = Color(red: 0.941, green: 0.682, blue: 0.588)
     /// The five bars of the app icon: how far each one reaches above and below the water line, as a share of the whole height.
     static let bars: [(up: CGFloat, down: CGFloat)] = [(58, 62), (128, 140), (196, 372), (128, 140), (58, 62)].map { ($0.0 / 568, $0.1 / 568) }
     static let water: CGFloat = 196 / 568, gap: CGFloat = 120 / 568, thick: CGFloat = 66 / 568
@@ -14,9 +20,23 @@ enum Look {
     }
     /// The same five bars for the menu bar; quiet ones when no session is open.
     static func menuBar(on: Bool) -> NSImage {
-        let i = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+        let i = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            let bloom = NSBezierPath()
+            for n in 0...144 {
+                let a = Double(n) / 144 * .pi * 2
+                let radius = 5.55 + 1.35 * cos(5 * a) + 0.42 * cos(2 * a + 0.4)
+                let point = NSPoint(x: 9 + CGFloat(cos(a) * radius), y: 9 + CGFloat(sin(a) * radius))
+                if n == 0 { bloom.move(to: point) } else { bloom.line(to: point) }
+            }
+            bloom.close()
+            bloom.append(NSBezierPath(ovalIn: NSRect(x: 7.15, y: 7.15, width: 3.7, height: 3.7)))
+            bloom.windingRule = .evenOdd
             NSColor.black.setFill()
-            for k in 0..<5 { let r = bar(k, 17, on ? 1 : 0.62, midX: 9, top: on ? 0.5 : 3); NSBezierPath(roundedRect: r, xRadius: r.width / 2, yRadius: r.width / 2).fill() }
+            if on { bloom.fill() }
+            NSColor.black.setStroke()
+            bloom.lineWidth = on ? 0.6 : 1.45
+            bloom.lineJoinStyle = .round
+            if !on { bloom.stroke() }
             return true
         }
         i.isTemplate = true; i.accessibilityDescription = "VoiceDive"; return i
@@ -100,7 +120,7 @@ struct Wave: NSViewRepresentable {
 struct Ocean: View {
     @Environment(\.accessibilityReduceMotion) private var steady
     private static func c(_ h: Int) -> Color { Color(red: Double(h >> 16 & 255) / 255, green: Double(h >> 8 & 255) / 255, blue: Double(h & 255) / 255) }
-    private static let colours = [0x1C8FCB, 0x2AA7DE, 0x1577B5, 0x0B4F8C, 0x1273B4, 0x083F78, 0x041C38, 0x062C55, 0x03162D].map(c)
+    private static let colours = [0x071022, 0x10183A, 0x1B2458, 0x161C45, 0x2D2C67, 0x584176, 0x7E557F, 0xD29389, 0xF0B39A].map(c)
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 20, paused: steady)) { t in
             let x = t.date.timeIntervalSinceReferenceDate, w = { (a: Double, s: Double, p: Double) in Float(a * sin(x * s + p)) }
@@ -132,9 +152,12 @@ struct Pill: ButtonStyle {
     var quiet = false
     @Environment(\.isEnabled) private var on
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.system(size: quiet ? 13 : 15, weight: .semibold)).foregroundStyle(quiet ? AnyShapeStyle(.white) : AnyShapeStyle(Color(red: 0.02, green: 0.2, blue: 0.4)))
+        c.label.font(.system(size: quiet ? 13 : 15, weight: .semibold, design: .rounded)).foregroundStyle(quiet ? AnyShapeStyle(.white) : AnyShapeStyle(Look.abyss))
             .padding(.horizontal, quiet ? 14 : 26).frame(height: quiet ? 30 : 42)
-            .background(quiet ? AnyShapeStyle(.white.opacity(0.18)) : AnyShapeStyle(.white), in: .capsule).contentShape(.capsule)
+            .background(quiet ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.white), in: .capsule)
+            .overlay { Capsule().strokeBorder(.white.opacity(quiet ? 0.3 : 0.72), lineWidth: 0.8) }
+            .shadow(color: quiet ? .black.opacity(0.12) : Look.blue.opacity(0.22), radius: quiet ? 7 : 16, y: quiet ? 3 : 7)
+            .contentShape(.capsule)
             .opacity(on ? c.isPressed ? 0.75 : 1 : 0.4).scaleEffect(c.isPressed ? 0.98 : 1).animation(.easeOut(duration: 0.12), value: c.isPressed)
     }
 }
@@ -144,7 +167,9 @@ struct Chip: ButtonStyle {
     var strong = false
     func makeBody(configuration c: Configuration) -> some View {
         c.label.font(.system(size: 12, weight: .semibold)).foregroundStyle(strong ? AnyShapeStyle(.white) : AnyShapeStyle(.primary)).padding(.horizontal, 13).frame(height: 26)
-            .background(strong ? AnyShapeStyle(Look.blue) : AnyShapeStyle(.primary.opacity(0.1)), in: .capsule).contentShape(.capsule).opacity(c.isPressed ? 0.7 : 1)
+            .background(strong ? AnyShapeStyle(Look.blue) : AnyShapeStyle(.primary.opacity(0.1)), in: .capsule)
+            .overlay { Capsule().strokeBorder(.white.opacity(strong ? 0.24 : 0.08), lineWidth: 0.7) }
+            .contentShape(.capsule).opacity(c.isPressed ? 0.7 : 1)
     }
 }
 

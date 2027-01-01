@@ -45,7 +45,7 @@ import DiveCore
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { if let w = welcome { w.makeKeyAndOrderFront(nil) } else if Setup.finished { panel.show() } else { openSetup() }; return false }
 
     func menuNeedsUpdate(_ m: NSMenu) {
-        talk.title = agent.mode == .off ? L("开始说话", "Start Talking") : L("结束会话", "End Session"); talk.badge = NSMenuItemBadge(string: L("Q + 空格", "Q + Space")); window.title = L("显示小窗", "Show Window"); voice.title = L("语音回复", "Spoken Replies"); ask.title = L("发送、删除、付款前先问我", "Ask Before Sending, Deleting or Paying")
+        talk.title = agent.mode == .off ? L("开始说话", "Start Talking") : L("结束会话", "End Session"); talk.badge = NSMenuItemBadge(string: L("Q + 空格", "Q + Space")); window.title = panel.isVisible ? L("隐藏 VoiceDive", "Hide VoiceDive") : L("显示 VoiceDive", "Show VoiceDive"); voice.title = L("语音回复", "Spoken Replies"); ask.title = L("发送、删除、付款前先问我", "Ask Before Sending, Deleting or Paying")
         memory.title = L("记忆文档…", "Memory Document…"); set.title = L("权限与连接…", "Permissions & Connection…"); quit.title = L("退出 VoiceDive", "Quit VoiceDive")
         agent.memory.reload(); let now = agent.memory.book.ack ?? Notebook.usualAck
         ack.title = L("应声：\(now)", "Answers With “\(now)”"); ack.submenu = list((Notebook.acks.contains(now) ? [] : [now]) + Notebook.acks, chosen: now, #selector(pickAck)); ack.submenu?.addItem(.separator())

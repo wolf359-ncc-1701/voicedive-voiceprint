@@ -30,6 +30,7 @@ struct Welcome: View {
     let agents: [(name: String, icon: NSImage)], example: () -> String, done: () -> Void, language: (Lang) -> Void
     @State private var pasting = false
     @State private var key = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     init(setup: Setup, link: Link, agents: [(name: String, icon: NSImage)], example: @escaping () -> String, language: @escaping (Lang) -> Void = { _ in }, done: @escaping () -> Void) { self.setup = setup; self.link = link; self.agents = agents; self.example = example; self.language = language; self.done = done }
 
     var body: some View {
@@ -42,13 +43,30 @@ struct Welcome: View {
                 case .model: model
                 case .ready: ready
                 }
-            }.padding(.horizontal, 56).padding(.top, 44).padding(.bottom, 58).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 24)), removal: .opacity.combined(with: .offset(x: -24)))).id(setup.page)
+            }.padding(.horizontal, 56).padding(.top, 50).padding(.bottom, 58)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.965, anchor: .top)).combined(with: .offset(y: 12)),
+                    removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .top)).combined(with: .offset(y: -8))
+                ))
+                .id(setup.page)
             HStack(spacing: 7) {
                 ForEach(Setup.Page.allCases, id: \.self) { p in
-                    Button { go(p) } label: { Capsule().fill(.white.opacity(p == setup.page ? 0.95 : 0.35)).frame(width: p == setup.page ? 20 : 7, height: 7).padding(.vertical, 8).contentShape(.rect) }
+                    Button { go(p) } label: { Capsule().fill(p == setup.page ? Look.ice : .white.opacity(0.32)).frame(width: p == setup.page ? 22 : 7, height: 7).padding(.vertical, 8).contentShape(.rect) }
                         .buttonStyle(.plain).disabled(p.rawValue > setup.page.rawValue).accessibilityLabel(L("第 \(p.rawValue + 1) 步", "Step \(p.rawValue + 1)"))
                 }
             }.frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 18)
+            VStack {
+                HStack {
+                    HStack(spacing: 7) {
+                        Circle().fill(Look.blue).frame(width: 7, height: 7).shadow(color: Look.ice.opacity(0.7), radius: 4)
+                        Text("VoiceDive").font(.system(size: 12, weight: .semibold, design: .rounded))
+                    }
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .glassEffect(.regular, in: .capsule)
+                    Spacer()
+                }
+                Spacer()
+            }.padding(.leading, 22).padding(.top, 18).allowsHitTesting(false)
             if setup.page == .hello {
                 let other = Lang.current == .zh ? Lang.en : .zh
                 Button(other.name) { language(other) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.75)).padding(.horizontal, 18).padding(.vertical, 12).contentShape(.rect).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -56,18 +74,20 @@ struct Welcome: View {
         }
         .frame(width: 640, height: 560).foregroundStyle(.white).environment(\.colorScheme, .dark).tint(.white)
     }
-    private func go(_ p: Setup.Page) { withAnimation(.smooth(duration: 0.4)) { setup.page = p } }
+    private func go(_ p: Setup.Page) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.48, dampingFraction: 0.84)) { setup.page = p }
+    }
     private func title(_ s: String, _ sub: String) -> some View {
         VStack(spacing: 10) {
-            Text(s).font(.system(size: 32, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            Text(sub).font(.system(size: 15)).foregroundStyle(.white.opacity(0.78)).multilineTextAlignment(.center).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Text(s).font(.system(size: 34, weight: .semibold, design: .rounded)).accessibilityAddTraits(.isHeader)
+            Text(sub).font(.system(size: 15, weight: .regular, design: .rounded)).foregroundStyle(.white.opacity(0.76)).multilineTextAlignment(.center).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var hello: some View {
         VStack(spacing: 0) {
             Spacer()
-            Wave(motion: .calm, white: true).frame(width: 150, height: 150).shadow(color: .black.opacity(0.18), radius: 18, y: 10)
+            Blossom(mode: reduceMotion ? .dormant : .ready, size: 158).padding(.top, 8)
             Spacer().frame(height: 38)
             title(L("说句话，Mac 就动起来", "Say it. Your Mac does it."), L("按一次 Q + 空格，之后不用再碰键盘。\n它看着屏幕，听你说，替你点。", "Press Q + Space once, then leave the keyboard alone.\nIt sees your screen, hears you, and clicks for you."))
             Spacer()
@@ -97,7 +117,7 @@ struct Welcome: View {
             if ok { Image(systemName: "checkmark.circle.fill").font(.system(size: 24)).foregroundStyle(.white).transition(.scale(scale: 0.4).combined(with: .opacity)).accessibilityLabel(L("已允许", "Allowed")) }
             else { Button(L("允许", "Allow")) { p.ask(); setup.asked.insert(p) }.buttonStyle(Pill(quiet: true)).accessibilityLabel(L("允许\(p.pane)", "Allow \(p.pane)")) }
         }
-        .padding(.horizontal, 16).frame(height: 66).background(.white.opacity(0.1), in: .rect(cornerRadius: 18)).overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.14)) }
+        .padding(.horizontal, 16).frame(height: 66).background(.ultraThinMaterial, in: .rect(cornerRadius: 18)).overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)) }
         .animation(.spring(duration: 0.4, bounce: 0.35), value: ok)
     }
 
@@ -105,7 +125,7 @@ struct Welcome: View {
         VStack(spacing: 0) {
             title(L("接上大脑", "Give it a brain"), L("听和看都在本机完成，想下一步怎么做要请教模型。\n用你自己的 OpenRouter 账号，按用量付费。", "Hearing and seeing happen on this Mac. Deciding what to do takes a model.\nUse your own OpenRouter account and pay for what you use."))
             Spacer()
-            Wave(motion: link.step == .waiting || link.step == .checking ? .run : .calm, white: true).frame(width: 84, height: 84).shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+            Blossom(mode: link.step == .waiting || link.step == .checking ? .thinking : .ready, size: 112)
             Spacer()
             VStack(spacing: 14) {
                 switch link.step {
@@ -139,7 +159,7 @@ struct Welcome: View {
             Spacer()
             HStack(spacing: 14) { Key(name: "Q", big: true); Text("+").font(.system(size: 20)).foregroundStyle(.white.opacity(0.6)); Key(name: L("空格", "Space"), big: true) }
             Spacer()
-            VStack(spacing: 9) { ForEach([L("往下滑", "Scroll down"), L("打开备忘录，写上明天要买牛奶", "Open Notes and write: buy milk tomorrow"), L("他刚才说了什么？", "What did they just say?"), example()], id: \.self) { Text("“\($0)”").font(.system(size: 15, weight: .medium)).padding(.horizontal, 18).frame(height: 34).background(.white.opacity(0.12), in: .capsule) } }
+            VStack(spacing: 9) { ForEach([L("往下滑", "Scroll down"), L("打开备忘录，写上明天要买牛奶", "Open Notes and write: buy milk tomorrow"), L("他刚才说了什么？", "What did they just say?"), example()], id: \.self) { Text("“\($0)”").font(.system(size: 15, weight: .medium, design: .rounded)).padding(.horizontal, 18).frame(height: 34).glassEffect(.regular, in: .capsule) } }
             Spacer()
             if !agents.isEmpty {
                 HStack(spacing: 10) {

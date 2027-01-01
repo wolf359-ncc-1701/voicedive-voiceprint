@@ -8,22 +8,34 @@ import SwiftUI
 
     /// The small window has to come back to exactly where it was, however often it grows and shrinks. It is kept underneath the desktop picture.
     static func panel() async -> Bool {
-        let agent = Agent(), p = Panel { HUD(agent: agent, place: $0, start: {}, setUp: {}) }; agent.mouth.enabled = false; var good = true
+        let agent = Agent(), p = Panel { HUD(agent: agent, place: $0, start: {}, setUp: {}) }
+        agent.mouth.enabled = false; agent.hands.rehearse = { _ in }; p.place.instantText = true; var good = true
         p.show(); p.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopWindow)) - 1); p.ignoresMouseEvents = true
         try? await Task.sleep(for: .milliseconds(500)); let s = NSScreen.screens[0].visibleFrame
         let places = [("top right", NSPoint(x: s.maxX - p.frame.width - 16, y: s.maxY - 60), true), ("top left", NSPoint(x: s.minX + 20, y: s.maxY - 60), false), ("bottom right", NSPoint(x: s.maxX - p.frame.width, y: s.minY), true),
                       ("middle left", NSPoint(x: s.midX - p.frame.width / 2 - 30, y: s.midY), false), ("middle right", NSPoint(x: s.midX - p.frame.width / 2 + 30, y: s.midY), true)]
         for (name, at, right) in places {
-            p.setFrameOrigin(at); try? await Task.sleep(for: .milliseconds(60)); let was = p.frame; var ok = p.place.right == right, wide = NSRect.zero
-            for long in [false, true] {
-                agent.mode = .listening; agent.reply = "说吧，我在听"; try? await Task.sleep(for: .milliseconds(420)); wide = p.frame
-                ok = ok && wide.width == Panel.wide && s.insetBy(dx: -1, dy: -1).contains(wide)
-                if name != "bottom right" { ok = ok && abs(wide.maxY - was.maxY) < 1.5 }   // grows downwards
-                if name.hasPrefix("top") { ok = ok && abs(right ? wide.maxX - was.maxX : wide.minX - was.minX) < 1.5 }
-                if long { agent.heard = "把这封邮件的重点整理进备忘录"; agent.reply = String(repeating: "这是一段比较长的回答。", count: 9); try? await Task.sleep(for: .milliseconds(420)); ok = ok && p.frame.height > wide.height + 20 && s.insetBy(dx: -1, dy: -1).contains(p.frame) }
-                agent.mode = .off; agent.heard = ""; agent.reply = ""; try? await Task.sleep(for: .milliseconds(420)); ok = ok && abs(p.frame.minX - was.minX) < 1.5 && abs(p.frame.maxY - was.maxY) < 1.5
-            }
-            good = check(name, ok, "\(was) → \(wide) → \(p.frame)") && good
+            p.setFrameOrigin(at); try? await Task.sleep(for: .milliseconds(60))
+            let was = p.frame; var ok = p.place.right == right
+            agent.preview(mode: .off); try? await Task.sleep(for: .milliseconds(420))
+            let compact = p.frame
+            ok = ok && compact.width <= 120 && s.insetBy(dx: -1, dy: -1).contains(compact)
+            if name.hasPrefix("top") { ok = ok && abs(compact.maxY - was.maxY) < 1.5 }
+
+            agent.preview(mode: .acting, label: "点会话 张伟"); try? await Task.sleep(for: .milliseconds(420))
+            let labeled = p.frame
+            ok = ok && labeled.width > compact.width + 20 && labeled.height > compact.height
+            ok = ok && s.insetBy(dx: -1, dy: -1).contains(labeled)
+            if name.hasPrefix("top") { ok = ok && abs(right ? labeled.maxX - compact.maxX : labeled.minX - compact.minX) < 1.5 }
+
+            agent.preview(mode: .listening, transcript: String(repeating: "这是一段需要逐字显示的回答。", count: 4)); try? await Task.sleep(for: .milliseconds(480))
+            let answer = p.frame
+            ok = ok && answer.width == 380 && answer.height > labeled.height + 20 && s.insetBy(dx: -1, dy: -1).contains(answer)
+            if name.hasPrefix("top") { ok = ok && abs(right ? answer.maxX - compact.maxX : answer.minX - compact.minX) < 1.5 }
+
+            agent.preview(mode: .off); try? await Task.sleep(for: .milliseconds(420))
+            ok = ok && abs(p.frame.width - compact.width) < 1.5 && abs(p.frame.maxY - compact.maxY) < 1.5
+            good = check(name, ok, "\(was) → \(compact) → \(labeled) → \(answer)") && good
         }
         p.orderOut(nil); return good
     }
