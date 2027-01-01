@@ -10,6 +10,8 @@ final class Brain: @unchecked Sendable {
     private let system: URLSession, direct: URLSession
     private let lock = NSLock()
     private var _session: URLSession
+    private var routeWarmed = false
+    private var routeDegraded = false
     private var _used = Usage()
     private var _key: String?
     private var refused: Set<String> = []
@@ -47,20 +49,19 @@ final class Brain: @unchecked Sendable {
                 }
             }
             var b: (URLSession, Double)?
-            for await r in g { if let r, r.1 < (b?.1 ?? .infinity) { b = r; lock.withLock { _session = r.0 } } }   // the first route that works is used at once; a dead one can take seconds to give up
+            for await r in g { if let r, r.1 < (b?.1 ?? .infinity) { b = r; lock.withLock { _session = r.0; routeWarmed = true; routeDegraded = false } } }   // the first route that works is used at once; a dead one can take seconds to give up
             return b
         }
         if let best { Log.note("network \(best.0 === direct ? "direct" : "system proxy"), round trip \(Int(best.1)) ms") } else { Log.note("network unreachable") }
     }
 
-    /// Keeps both connections open between commands, so none of them pays for a new handshake.
+    /// Keeps the active connection open between commands, so none of them pays for a new handshake.
     func keepWarm() async {
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(8))
+            try? await Task.sleep(for: .seconds(30))
             guard !Task.isCancelled, key != nil else { continue }
-            async let a = try? system.data(for: request("key", nil, timeout: 4))
-            async let b = try? direct.data(for: request("key", nil, timeout: 4))
-            _ = await (a, b)
+            let active = session
+            _ = try? await active.data(for: request("key", nil, timeout: 4))
         }
     }
 
@@ -95,23 +96,31 @@ final class Brain: @unchecked Sendable {
         return c == 200 ? (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["key"] as? String : nil
     }
 
-    /// Asks the decision model. If it is slow or refuses, the next model is asked too, and the earliest answer wins.
+    /// Asks the decision model over the preferred route first. Only falls back to the alternate route
+    /// or the next model if the preferred route is cold/degraded, fails, or is slow.
     func decide(_ q: DecisionRequest) async -> Decision? {
         let c = ContinuousClock.now
         var models = Self.fastModels.filter { m in lock.withLock { !refused.contains(m) } }
         if models.isEmpty { models = Self.fastModels }
+        let hedge = lock.withLock { !routeWarmed || routeDegraded }
         let d = await withTaskGroup(of: Decision?.self) { g -> Decision? in
-            // The first model is asked over both routes at once; the next model joins if both are slow or fail.
             var next = models.makeIterator(), open = 0
             func send(_ m: String?, other: Bool) { if let m { open += 1; g.addTask { await self.ask(m, q, otherRoute: other) } } }
             let first = next.next()
-            send(first, other: false); send(first, other: true)
+            var triedOtherRoute = hedge
+            send(first, other: false)
+            if hedge { send(first, other: true) }
             g.addTask { try? await Task.sleep(for: .milliseconds(900)); return nil }; open += 1
             while open > 0, let r = await g.next() {
                 open -= 1
                 if let r { g.cancelAll(); return r }
                 if Task.isCancelled { return nil }
-                send(next.next(), other: false)
+                if !triedOtherRoute, let first {
+                    triedOtherRoute = true
+                    send(first, other: true)
+                } else {
+                    send(next.next(), other: false)
+                }
             }
             return nil
         }
@@ -126,12 +135,26 @@ final class Brain: @unchecked Sendable {
             let (data, r) = try await s.data(for: request("decisions", q.body(model: model), timeout: 3))
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
             if code == 200 {
-                if otherRoute, !Task.isCancelled { lock.withLock { _session = s } }
+                if !Task.isCancelled {
+                    lock.withLock {
+                        routeWarmed = true
+                        routeDegraded = false
+                        if otherRoute { _session = s }
+                    }
+                }
                 return Decision(data: data, actions: q.actions)
             }
             Log.note("\(model) refused: http \(code)")
             lock.withLock { if [400, 403, 404, 422].contains(code) { refused.insert(model) }; _problem = code == 403 ? L("判断模型在当前地区不可用", "The decision model is not offered in this region") : Failure.http(code).localizedDescription }
-        } catch { if !Task.isCancelled { Log.note("\(model) \(s === direct ? "direct" : "system proxy") failed: \((error as? URLError)?.code.rawValue ?? 0)"); lock.withLock { _problem = (error as? URLError)?.code == .timedOut ? L("模型超时没回话", "The model took too long") : L("网络不通", "No network") } } }
+        } catch {
+            if !Task.isCancelled {
+                Log.note("\(model) \(s === direct ? "direct" : "system proxy") failed: \((error as? URLError)?.code.rawValue ?? 0)")
+                lock.withLock {
+                    if !otherRoute { routeDegraded = true }
+                    _problem = (error as? URLError)?.code == .timedOut ? L("模型超时没回话", "The model took too long") : L("网络不通", "No network")
+                }
+            }
+        }
         return nil
     }
 

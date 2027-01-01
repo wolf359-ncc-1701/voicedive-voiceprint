@@ -1,11 +1,12 @@
 import AppKit
+import Combine
 import DiveCore
 
 /// Runs a session: listens, routes each sentence to a lane, acts, then looks at the screen again.
 @MainActor final class Agent: ObservableObject {
     enum Mode { case off, starting, listening, thinking, acting, asking }
     struct SurfaceLabel: Identifiable, Equatable {
-        enum Tone: Equatable { case activity, success, warning }
+        enum Tone: Equatable { case activity, success, warning, muted }
         let id = UUID()
         let text: String
         let tone: Tone
@@ -31,6 +32,10 @@ import DiveCore
     @Published private(set) var transcript: Transcript?
     @Published var muted = false { didSet { ear.muted = muted; if muted { ear.consume() } } }
     @Published var silent = false { didSet { mouth.enabled = !silent } }   // the user has turned spoken replies off
+    @Published private(set) var voiceprintActive = false
+    private var voiceprintWatch: AnyCancellable?
+    private var verifyTask: Task<Void, Never>?
+    private var verifyTicket = 0
     /// Time, tokens and money of this session, or of the last one after it is closed.
     @Published var used = Usage()
     private var counted: Double?    // up to when the time is in `used`; nil while no session is open
@@ -83,7 +88,19 @@ import DiveCore
     private var steps = 0            // actions carried out for the latest sentence
     private var said = 0             // spoken or shown outcomes so far; a sentence must add at least one
 
-    init() { brain.onUse = { [weak self] u in Task { @MainActor in guard let self else { return }; self.enter(u); if self.counted == nil { self.keep() } } } }
+    init() {
+        brain.onUse = { [weak self] u in Task { @MainActor in guard let self else { return }; self.enter(u); if self.counted == nil { self.keep() } } }
+        voiceprintActive = voiceprint.enabled && voiceprint.profile != nil
+        voiceprintWatch = Publishers.CombineLatest(voiceprint.$enabled, voiceprint.$profile)
+            .map { $0 && $1 != nil }
+            .removeDuplicates()
+            .sink { [weak self] active in self?.voiceprintActive = active }
+    }
+
+    func dismissTranscript() {
+        guard question == nil else { return }
+        transcript = nil
+    }
 
     private func clearSurface() {
         labelTask?.cancel()
@@ -181,7 +198,7 @@ import DiveCore
             await before?.value
             if !Task.isCancelled { do { try await eyes.start() } catch { Log.note("eyes failed \(error.localizedDescription)") } }
             var ok = true
-            do { try await ear.start(voiceprint: voiceprint.configuration) { s in Task { @MainActor in self.reply = s } } } catch { ok = false; if !Task.isCancelled { deaf = true; let message = L("听不到：\(error.localizedDescription)。可以打字。", "I can’t hear you: \(error.localizedDescription). You can type instead."); reply = message; showTranscript(message, kind: .clarification); Log.note("ear failed \(error.localizedDescription)") } }
+            do { try await ear.start(voiceprint: { [voiceprint] in voiceprint.liveConfiguration }) { s in Task { @MainActor in self.reply = s } } } catch { ok = false; if !Task.isCancelled { deaf = true; let message = L("听不到：\(error.localizedDescription)。可以打字。", "I can’t hear you: \(error.localizedDescription). You can type instead."); reply = message; showTranscript(message, kind: .clarification); Log.note("ear failed \(error.localizedDescription)") } }
             // Closed while still opening: end() ran before the microphone and the screen came on, so they go off here.
             if Task.isCancelled { ear.stop(); eyes.stop(); return }
             mode = .listening
@@ -213,6 +230,7 @@ import DiveCore
 
     /// Stops everything in flight: queued input, speech, model requests, pending confirmation.
     func halt() {
+        verifyTicket += 1; verifyTask?.cancel(); verifyTask = nil
         hands.stop(); mouth.stop(); task?.cancel(); task = nil; ahead?.work.cancel(); ahead = nil; aheadDone = nil; aheadTalk?.talk.cancel(); aheadTalk = nil; carry = ""; committed = nil
         settle(false)
         if mode != .off, mode != .starting { mode = .listening }
@@ -323,7 +341,7 @@ import DiveCore
         // Stopping is never joined to the sentence before it and needs the least quiet.
         if let c = Reflex.match(h.text)?.command, c == .stop || c == .cancel {
             heard = h.text
-            if stable >= 1 || stable >= 0.12 && silence >= (c == .stop ? 0.2 : 0.45) { carry = ""; commit(h.text, stable, silence, "stop") }
+            if stable >= 1 || stable >= 0.12 && silence >= (c == .stop ? 0.2 : 0.45) { carry = ""; commit(h.text, stable, silence, "stop", speechStart: h.speechStart, speechEnd: now) }
             return
         }
         resume(at: now)
@@ -331,15 +349,18 @@ import DiveCore
         heard = text
         let phrase = carry.isEmpty && (Reflex.match(text, windows: eyes.state.windows, resolveApp: called) != nil || Reflex.isFiller(text))
         let known = aheadDone?.text == text ? aheadDone?.decision : nil, relayed = carry.isEmpty && passOn(text) != nil   // needs no model
-        // The slow brain gets a head start while we make sure the person is done; it is dropped if they go on.
-        if !phrase, !relayed, h.settled, silence >= 0.45, aheadTalk?.text != text, brain.key != nil, Endpointer.looksFinished(text) {
+        let vpOn = ear.voiceprinting
+        // The slow brain gets a head start only when speaker verification is off (so bystander speech never leaves this Mac)
+        // and only for intents likely to need the slow brain.
+        if !vpOn, !phrase, !relayed, h.settled, silence >= 0.45, aheadTalk?.text != text, brain.key != nil, Endpointer.looksFinished(text),
+           (Reflex.isQuestion(text) || Page.writesMail(text) || Page.makesEvent(text) || Page.wantsNewest(text) || Notebook.isDirect(text)) {
             aheadTalk?.talk.cancel(); aheadTalk = nil
             if let k = known, case .act = k.choice, k.confidence >= threshold {} else { aheadTalk = (text, talk(text, [])) }
         }
         switch ends.judge(text, stable: stable, silence: silence, phrase: phrase, finished: known?.finished) {
         case .wait: break
-        case .speculate: if !relayed { speculate(text) }
-        case .commit: commit(text, stable, silence, phrase ? "phrase" : known == nil ? "quiet" : "model")
+        case .speculate: if !relayed, !vpOn { speculate(text) }
+        case .commit: commit(text, stable, silence, phrase ? "phrase" : known == nil ? "quiet" : "model", speechStart: h.speechStart, speechEnd: now)
         }
     }
     /// Words right after a sentence was taken as finished belong to it, as long as nothing has been done or answered yet: the two parts become one request.
@@ -352,10 +373,34 @@ import DiveCore
         carry = c.text.trimmingCharacters(in: Reflex.punctuation) + L("，", ", "); mode = .listening; reply = ""
         Log.note("sentence goes on, joined")
     }
-    private func commit(_ text: String, _ stable: Double, _ silence: Double, _ why: String) {
+    private func commit(_ text: String, _ stable: Double, _ silence: Double, _ why: String, speechStart: Double, speechEnd: Double) {
         let l = ear.level; ear.consume()
         Log.note("utterance committed, stable \(Int(stable * 1000)) ms, silence \(Int(silence * 1000)) ms, \(why), " + String(format: "level %.4f over %.4f", l.peak, l.floor))
-        carry = ""; let before = said
+        carry = ""
+        if ear.voiceprinting, hands.rehearse == nil {
+            let allowShort = Reflex.match(text)?.command == .stop || (Reflex.match(text) != nil && (mode == .acting || mode == .thinking || mode == .asking))
+            verifyTicket += 1
+            let ticket = verifyTicket
+            verifyTask?.cancel()
+            verifyTask = Task { [weak self] in
+                guard let self else { return }
+                let verdict = await self.ear.verifyUtterance(from: speechStart, to: speechEnd, allowShortFallback: allowShort)
+                guard !Task.isCancelled, self.verifyTicket == ticket, self.mode != .off else { return }
+                switch verdict {
+                case .allow:
+                    self.dispatchCommitted(text)
+                case .reject:
+                    if self.task == nil, self.mode == .listening {
+                        self.showLabel(L("已过滤他人声音", "Ignored other voice"), tone: .muted, clearAfter: 1.4)
+                    }
+                }
+            }
+            return
+        }
+        dispatchCommitted(text)
+    }
+    private func dispatchCommitted(_ text: String) {
+        let before = said
         submit(text, spoken: true)
         committed = said != before || Reflex.isFiller(text) || Reflex.match(text) != nil ? nil : (text, CACurrentMediaTime(), said)
     }

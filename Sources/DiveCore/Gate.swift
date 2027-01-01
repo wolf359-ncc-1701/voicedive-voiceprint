@@ -35,8 +35,26 @@ public enum Gate {
     static let intentsEnglish = ["send", "sends", "sending", "delete", "remove", "erase", "buy", "purchase", "pay", "check out", "submit", "publish", "log out", "sign out", "quit", "shut down", "restart", "reboot", "discard", "execute", "confirm", "accept", "approve", "authorize", "subscribe", "unsubscribe", "uninstall"]
     /// Words that are things as often as deeds: "email Sam" asks for something, "show me this email" does not. They count where a sentence has its verb.
     private static let verbs = #"(?:^|[,.;:!?]\s*|\b(?:and|then|please|just|now|also|you|you to|want to|need to|have to|remember to)\s+)(?:reply|respond|answer|text|message|email|e-mail|dm|say|tell(?!\s+me)|let(?!\s+me|\s+us|['’]s)|forward|share|trash|clear|empty|order|transfer|post|push|commit|merge|call|dial|ring|facetime|reset|run|agree|allow|book|format|cancel)\b"#
+    /// Explicit prohibition of a consequential action ("先别发", "不要发送", "don't send", "without deleting").
+    private static let negatedChinese = #"(?:先|暂时|千万|一定|可|还是)?(?:别|不要|不用|不必|先不|暂不|不能|不准|不可|切勿|没让你|不要帮我|别帮我)(?:直接|马上|立刻|就|去|按|点|帮我|给我|替我|自己|自动)?(?:发送|发出|发出去|发掉|发给|发|回复|回他|回她|删除|删掉|删了|删|移除|清空|清除|清掉|清|买|购买|付款|支付|下单|结账|转账|提交|发布|发表|推送|拨打|打电话|通话|退出登录|退出|注销|卸载|关机|重启|重置|放弃|订阅|授权|同意|执行|运行|跑|确认|确定|按回车|回车)"#
+    private static let negatedEnglish = #"(?i)\b(?:don['’]?t|do\s+not|never|without|not\s+to|hold\s+off\s+on|no\s+need\s+to)\s+(?:actually\s+|just\s+|automatically\s+)?(?:send(?:ing)?|post(?:ing)?|publish(?:ing)?|submit(?:ting)?|delete|deleting|remove|removing|buy(?:ing)?|pay(?:ing)?|purchase|checkout|check\s+out|transfer(?:ring)?|call(?:ing)?|sign\s+out|log\s+out|quit|shut\s+down|restart|execute|run(?:ning)?|confirm|press\s+return|hit\s+enter)\b"#
+    /// Read-only or past-tense references that contain single-character action words ("发了什么", "已发送", "删了没有").
+    private static let readOnlyChinese = #"已发送|发件箱|发来的|发给我的|发了什么|发的(?:消息|邮件|文件|图|照片|链接|内容|什么)|买了什么|删了(?:什么|没有|吗)|谁(?:发|打|删)的|有没有(?:发|删|买|付)"#
+
     /// Whether the user's own words ask for something of consequence.
-    public static func asked(_ goal: String) -> Bool { let g = goal.lowercased(); return !g.isEastAsian ? g.says(intentsEnglish) || g.range(of: verbs, options: .regularExpression) != nil : isRisky(g) || intents.contains { g.contains($0) } || g.says(intentsEnglish) }
+    /// Explicit negations ("先别发", "don't send") cancel earlier or matching intents unless followed by a new affirmative command.
+    public static func asked(_ goal: String) -> Bool {
+        var g = goal.lowercased()
+        g = g.replacingOccurrences(of: readOnlyChinese, with: " ", options: .regularExpression)
+        for pattern in [negatedChinese, negatedEnglish] {
+            if let re = try? NSRegularExpression(pattern: pattern),
+               let last = re.matches(in: g, range: NSRange(g.startIndex..., in: g)).last,
+               let range = Range(last.range, in: g) {
+                g = String(g[range.upperBound...])
+            }
+        }
+        return !g.isEastAsian ? g.says(intentsEnglish) || g.range(of: verbs, options: .regularExpression) != nil : isRisky(g) || intents.contains { g.contains($0) } || g.says(intentsEnglish)
+    }
 
     static let agreeing: Set<String> = ["确定", "确认", "好", "好的", "是", "继续", "允许", "ok", "yes", "confirm", "continue", "allow", "done"]
     /// What to do with a consequential step when the user does not want to be asked: do it if their own words ask for it, otherwise leave it alone.
@@ -62,8 +80,12 @@ public enum Gate {
             if terminals.contains(bundleID), t.contains("\n") { return .confirm(L("在终端执行：\(t.prefix(80))", "Run in the terminal: \(t.prefix(80))")) }
         case .key(let k):
             if focusSecure, !userSaidIt { return .deny(L("焦点在密码框", "The cursor is in a password box")) }
-            if k.key == "return", !userSaidIt, justTyped || terminals.contains(bundleID) || chats.contains(bundleID) { return .confirm(L("按回车（可能会发送或执行）", "Press Return (this may send or run something)")) }
-            if k.mods.contains("cmd"), ["delete", "q", "w"].contains(k.key), !userSaidIt { return .confirm(a.summary) }
+            if !userSaidIt {
+                if k.key == "return", k.mods.contains("cmd") { return .confirm(L("按 ⌘↩ 发送", "Press ⌘↩ (may send)")) }
+                if k.key == "d", k.mods == ["cmd", "shift"] { return .confirm(L("按 ⌘⇧D 发送邮件", "Press ⌘⇧D (may send email)")) }
+                if k.key == "return", justTyped || terminals.contains(bundleID) || chats.contains(bundleID) { return .confirm(L("按回车（可能会发送或执行）", "Press Return (this may send or run something)")) }
+                if k.mods.contains("cmd"), ["delete", "backspace", "forwarddelete", "q", "w"].contains(k.key) { return .confirm(a.summary) }
+            }
         case .openURL(let u):
             guard let s = URL(string: u)?.scheme?.lowercased(), ["http", "https"].contains(s) || Page.isForm(u) else { return .deny(L("只能打开网页地址", "I can only open web addresses")) }
         case .openApp, .focusWindow, .scroll, .volume, .appearance: break

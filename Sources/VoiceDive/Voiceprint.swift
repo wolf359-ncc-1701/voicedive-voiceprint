@@ -63,10 +63,14 @@ enum VoiceprintError: LocalizedError {
     }
 }
 
-/// FluidAudio's CAM++ model is shared by enrollment and live verification.
+/// FluidAudio's CAM++ model is shared by enrollment and live utterance verification.
 actor VoiceprintEngine {
     static let shared = VoiceprintEngine()
     private var embedder: CampPlusEmbedder?
+    /// CAM++'s feature extractor needs at least 32 frames (~0.36 s at 16 kHz).
+    private static let minEmbedSamples = Int(16_000 * 0.36)
+    /// Short commands ("停", "好", "发吧") can have ~0.16–0.35 s of voiced core.
+    private static let minShortSpeechSamples = Int(16_000 * 0.16)
 
     func prepare() async throws {
         guard embedder == nil else { return }
@@ -89,12 +93,24 @@ actor VoiceprintEngine {
         return (embedding, Double(voiced.count) / 16_000)
     }
 
-    /// Returns how similar a live block is to the enrolled speaker.
+    /// Returns how similar an utterance (or block) is to the enrolled speaker.
+    /// Short commands with at least 0.16 s of active speech use a padded speech window so they are not dropped as quiet.
     func similarity(samples: [Float], profile: [Float]) async throws -> Float? {
-        let voiced = Self.voiced(samples)
-        // CAM++'s feature extractor needs at least 32 frames; anything shorter is treated as silence.
-        guard voiced.count >= Int(16_000 * 0.36) else { return nil }
-        let current = try await embedding(voiced)
+        let span = Self.voicedSpan(samples, minimumGate: 0.0008, hangoverFrames: 3)
+        guard span.activeCount >= Self.minShortSpeechSamples else { return nil }
+        let candidate: [Float]
+        if span.voiced.count >= Self.minEmbedSamples {
+            candidate = span.voiced
+        } else {
+            // Preserve acoustic context around a crisp short command ("停", "好", "下滑") so CAM++ has enough frames.
+            let need = Int(16_000 * 0.42)
+            let mid = (span.firstSample + span.lastSample) / 2
+            let lo = max(0, min(samples.count - need, mid - need / 2))
+            let hi = min(samples.count, lo + max(need, span.lastSample - span.firstSample))
+            guard hi - lo >= Self.minEmbedSamples else { return nil }
+            candidate = Array(samples[lo..<hi])
+        }
+        let current = try await embedding(candidate)
         return Self.cosine(current, profile)
     }
 
@@ -108,10 +124,22 @@ actor VoiceprintEngine {
         return zip(a, b).reduce(Float.zero) { $0 + $1.0 * $1.1 }
     }
 
-    /// Keep 20 ms frames above both a minimum level and the recording's own noise floor.
-    nonisolated static func voiced(_ samples: [Float], minimumGate: Float = 0.0012) -> [Float] {
+    /// Keep 20 ms frames above both a minimum level and the recording's own noise floor,
+    /// with optional hangover dilation so soft consonant onsets and endings stay intact.
+    nonisolated static func voiced(_ samples: [Float], minimumGate: Float = 0.0012, hangoverFrames: Int = 3) -> [Float] {
+        voicedSpan(samples, minimumGate: minimumGate, hangoverFrames: hangoverFrames).voiced
+    }
+
+    private struct VoicedSpan {
+        let voiced: [Float]
+        let activeCount: Int
+        let firstSample: Int
+        let lastSample: Int
+    }
+
+    private nonisolated static func voicedSpan(_ samples: [Float], minimumGate: Float, hangoverFrames: Int) -> VoicedSpan {
         let frame = 320
-        guard samples.count >= frame else { return [] }
+        guard samples.count >= frame else { return VoicedSpan(voiced: [], activeCount: 0, firstSample: 0, lastSample: 0) }
         var energies: [Float] = []
         energies.reserveCapacity(samples.count / frame)
         var offset = 0
@@ -121,115 +149,185 @@ actor VoiceprintEngine {
             energies.append(sqrt(sum / Float(frame)))
             offset += frame
         }
-        guard let peak = energies.max(), peak >= minimumGate else { return [] }
+        guard let peak = energies.max(), peak >= minimumGate else {
+            return VoicedSpan(voiced: [], activeCount: 0, firstSample: 0, lastSample: 0)
+        }
         let sorted = energies.sorted()
         let noise = sorted[min(sorted.count - 1, sorted.count / 10)]
-        guard peak >= noise * 1.8 else { return [] }
-        let gate = min(peak * 0.5, max(minimumGate, peak * 0.06, noise * 2.5))
+        guard peak >= noise * 1.6 else {
+            return VoicedSpan(voiced: [], activeCount: 0, firstSample: 0, lastSample: 0)
+        }
+        let gate = min(peak * 0.5, max(minimumGate, peak * 0.055, noise * 2.3))
+        var active = energies.map { $0 >= gate }
+        let rawActiveCount = active.filter { $0 }.count * frame
+        guard rawActiveCount > 0 else {
+            return VoicedSpan(voiced: [], activeCount: 0, firstSample: 0, lastSample: 0)
+        }
+        if hangoverFrames > 0 {
+            var dilated = active
+            for i in active.indices where active[i] {
+                let lo = max(0, i - hangoverFrames)
+                let hi = min(active.count - 1, i + hangoverFrames)
+                for j in lo...hi { dilated[j] = true }
+            }
+            active = dilated
+        }
         var out: [Float] = []
         out.reserveCapacity(samples.count / 2)
-        for (index, energy) in energies.enumerated() where energy >= gate {
+        var first = samples.count, last = 0
+        for (index, keep) in active.enumerated() where keep {
             let start = index * frame
-            out.append(contentsOf: samples[start..<(start + frame)])
+            let end = start + frame
+            first = min(first, start)
+            last = max(last, end)
+            out.append(contentsOf: samples[start..<end])
         }
-        return out
+        return VoicedSpan(voiced: out, activeCount: rawActiveCount, firstSample: first, lastSample: last)
     }
 }
 
-/// Optional microphone gate used by `Ear`. Every block is classified locally. A rejected block is
-/// replaced by the same amount of digital silence so endpoint timing in the recogniser stays intact.
+/// Parallel 16 kHz ring buffer + utterance-level speaker verifier used by `Ear`.
+/// Audio streams straight into the speech recogniser with zero added latency; verification runs
+/// once per committed utterance over its exact time span, reusing a single audio converter.
 final class VoiceGate: @unchecked Sendable {
-    private let continuation: AsyncStream<AVAudioPCMBuffer>.Continuation
-    private let worker: Task<Void, Never>
-
-    init(configuration: VoiceprintConfiguration, output: @escaping @Sendable (AVAudioPCMBuffer) -> Void) {
-        let (stream, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream()
-        self.continuation = continuation
-        worker = Task.detached(priority: .userInitiated) {
-            await Self.run(stream, configuration: configuration, output: output)
-        }
+    enum Verdict: Sendable, Equatable {
+        case allow(score: Float?)
+        case reject(score: Float)
     }
 
-    func submit(_ buffer: AVAudioPCMBuffer) { continuation.yield(buffer) }
+    private let lock = NSLock()
+    private let sampleRate = 16_000.0
+    private let capacity: Int
+    private var ring: [Float]
+    private var writePos = 0
+    private var totalWritten = 0
+    private var lastTimestamp = 0.0
+    private var lastMatchedAt = -Double.infinity
+    private var inputRate = 0.0
+    private var converter: AVAudioConverter?
+    private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
-    func finish() {
-        continuation.finish()
-        worker.cancel()
+    init(seconds: Int = 12) {
+        capacity = 16_000 * max(4, seconds)
+        ring = [Float](repeating: 0, count: capacity)
     }
 
-    deinit {
-        continuation.finish()
-        worker.cancel()
-    }
-
-    private static func run(
-        _ stream: AsyncStream<AVAudioPCMBuffer>, configuration: VoiceprintConfiguration,
-        output: @escaping @Sendable (AVAudioPCMBuffer) -> Void
-    ) async {
-        var pending: [AVAudioPCMBuffer] = []
-        var pendingSamples = 0
-        var blockIndex = 0
-        var lastState = ""
-        Log.note("voiceprint gate ready")
-        for await buffer in stream {
-            if Task.isCancelled { return }
-            let sampleRate = buffer.format.sampleRate
-            guard sampleRate > 0 else { continue }
-            pending.append(buffer)
-            pendingSamples += Int(buffer.frameLength)
-            let target = Int(sampleRate)
-            guard pendingSamples >= target else { continue }
-            let block = pending
-            pending = []
-            pendingSamples = 0
-            blockIndex += 1
-
-            let samples = collect(block, sampleRate: sampleRate)
-            var keep = true
-            var state = "fail-open"
-            var similarity: Float = 0
-            do {
-                if let score = try await VoiceprintEngine.shared.similarity(samples: samples, profile: configuration.embedding) {
-                    similarity = score
-                    keep = score >= configuration.threshold
-                    state = keep ? "match" : "other"
+    /// Appends a live mono Float32 buffer to the ring buffer without blocking on ML inference.
+    func append(_ buffer: AVAudioPCMBuffer, at timestamp: Double = CACurrentMediaTime()) {
+        let rate = buffer.format.sampleRate
+        guard rate > 0, buffer.frameLength > 0, let src = buffer.floatChannelData?[0] else { return }
+        let count = Int(buffer.frameLength)
+        lock.withLock {
+            if abs(rate - sampleRate) < 1 {
+                writeLocked(UnsafeBufferPointer(start: src, count: count), at: timestamp)
+                return
+            }
+            if converter == nil || abs(inputRate - rate) >= 1 {
+                inputRate = rate
+                if let inFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false) {
+                    converter = AVAudioConverter(from: inFormat, to: targetFormat)
                 } else {
-                    keep = false
-                    state = "quiet"
-                }
-            } catch {
-                Log.note("voiceprint unavailable, passing audio through: \(error.localizedDescription)")
-            }
-            if Task.isCancelled { return }
-            if state != lastState || blockIndex % 8 == 0 {
-                Log.note(String(format: "voiceprint %@, similarity %.2f, threshold %.2f", state, similarity, configuration.threshold))
-                lastState = state
-            }
-            if keep {
-                for buffer in block { output(buffer) }
-            } else {
-                for buffer in block {
-                    if let channels = buffer.floatChannelData {
-                        for channel in 0..<Int(buffer.format.channelCount) {
-                            memset(channels[channel], 0, Int(buffer.frameLength) * MemoryLayout<Float>.size)
-                        }
-                    }
-                    output(buffer)
+                    converter = nil
                 }
             }
+            guard let converter else { return }
+            let outCap = AVAudioFrameCount((Double(count) * sampleRate / rate).rounded(.up)) + 32
+            guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCap) else { return }
+            var supplied = false
+            var error: NSError?
+            converter.convert(to: out, error: &error) { _, status in
+                if supplied { status.pointee = .noDataNow; return nil }
+                supplied = true
+                status.pointee = .haveData
+                return buffer
+            }
+            guard error == nil, out.frameLength > 0, let dst = out.floatChannelData?[0] else { return }
+            writeLocked(UnsafeBufferPointer(start: dst, count: Int(out.frameLength)), at: timestamp)
         }
     }
 
-    private static func collect(_ block: [AVAudioPCMBuffer], sampleRate: Double) -> [Float] {
-        let total = block.reduce(0) { $0 + Int($1.frameLength) }
-        var joined = [Float]()
-        joined.reserveCapacity(total)
-        for buffer in block {
-            guard let channel = buffer.floatChannelData?[0] else { continue }
-            joined.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+    private func writeLocked(_ samples: UnsafeBufferPointer<Float>, at timestamp: Double) {
+        let n = samples.count
+        guard n > 0 else { return }
+        if n >= capacity {
+            let start = n - capacity
+            for i in 0..<capacity { ring[i] = samples[start + i] }
+            writePos = 0
+        } else {
+            let first = min(n, capacity - writePos)
+            for i in 0..<first { ring[writePos + i] = samples[i] }
+            let rest = n - first
+            if rest > 0 {
+                for i in 0..<rest { ring[i] = samples[first + i] }
+            }
+            writePos = (writePos + n) % capacity
         }
-        guard sampleRate != 16_000 else { return joined }
-        return resample(joined, from: sampleRate, to: 16_000)
+        totalWritten += n
+        lastTimestamp = timestamp
+    }
+
+    /// Extracts audio covering `[start, end]` with modest pre/post padding for clean boundary capture.
+    func slice(from start: Double, to end: Double) -> [Float] {
+        lock.withLock {
+            let available = min(totalWritten, capacity)
+            guard available > 0, lastTimestamp > 0 else { return [] }
+            let paddedEnd = min(lastTimestamp, end + 0.08)
+            let spanStart = start > 0 ? start - 0.20 : paddedEnd - 1.2
+            let endAge = max(0, lastTimestamp - paddedEnd)
+            let startAge = max(endAge + 0.45, lastTimestamp - spanStart)
+            let endOffset = min(available, Int((endAge * sampleRate).rounded()))
+            let startOffset = min(available, Int((startAge * sampleRate).rounded()))
+            let count = startOffset - endOffset
+            guard count > 0 else { return [] }
+            var out = [Float](repeating: 0, count: count)
+            var idx = (writePos - startOffset + capacity) % capacity
+            let first = min(count, capacity - idx)
+            for i in 0..<first { out[i] = ring[idx + i] }
+            let rest = count - first
+            if rest > 0 {
+                idx = 0
+                for i in 0..<rest { out[first + i] = ring[idx + i] }
+            }
+            return out
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            writePos = 0
+            totalWritten = 0
+            lastTimestamp = 0
+            lastMatchedAt = -Double.infinity
+            converter = nil
+            inputRate = 0
+        }
+    }
+
+    /// Verifies a single committed utterance against the enrolled template.
+    /// Applies a short speaker-continuity hangover so rapid follow-ups never drop out.
+    func verify(from start: Double, to end: Double, configuration: VoiceprintConfiguration, allowShortFallback: Bool = false) async -> Verdict {
+        let samples = slice(from: start, to: end)
+        guard !samples.isEmpty else { return allowShortFallback ? .allow(score: nil) : .reject(score: 0) }
+        let now = CACurrentMediaTime()
+        let recentOwner = lock.withLock { now - lastMatchedAt < 6.0 }
+        let effectiveThreshold = recentOwner ? max(0.30, configuration.threshold - 0.04) : configuration.threshold
+        do {
+            if let score = try await VoiceprintEngine.shared.similarity(samples: samples, profile: configuration.embedding) {
+                let keep = score >= effectiveThreshold
+                if keep { lock.withLock { lastMatchedAt = now } }
+                Log.note(String(format: "voiceprint utterance %@, similarity %.2f, threshold %.2f (%.2fs audio)", keep ? "match" : "reject", score, effectiveThreshold, Double(samples.count) / sampleRate))
+                return keep ? .allow(score: score) : .reject(score: score)
+            }
+            if allowShortFallback || recentOwner {
+                Log.note("voiceprint utterance short, allowed via continuity/fallback")
+                return .allow(score: nil)
+            }
+            Log.note("voiceprint utterance quiet/too short, rejected")
+            return .reject(score: 0)
+        } catch {
+            Log.note("voiceprint unavailable, passing utterance through: \(error.localizedDescription)")
+            return .allow(score: nil)
+        }
     }
 
     static func resample(_ samples: [Float], from: Double, to: Double) -> [Float] {
@@ -258,29 +356,56 @@ final class VoiceGate: @unchecked Sendable {
     }
 }
 
-/// Captures enrollment speech as 16 kHz mono Float32. The samples live only in memory until embedded.
-final class VoiceprintRecorder {
+/// Captures enrollment and test speech as 16 kHz mono Float32 using the same voice-processing chain as `Ear`.
+/// The samples live only in memory until embedded.
+final class VoiceprintRecorder: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var _level: Float = 0
     private var converter: AVAudioConverter?
     private var target: AVAudioFormat?
     private(set) var running = false
 
+    /// Live smoothed microphone level (0...1) for the recording waveform.
+    var level: Float { lock.withLock { running ? _level : 0 } }
+
     func start() throws {
         guard !running else { return }
         let input = engine.inputNode
+        do {
+            // Match `Ear.start()` so enrollment and live verification share the same AEC/AGC spectral profile.
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch {
+            Log.note("voiceprint recorder: voice processing unavailable")
+        }
         let native = input.outputFormat(forBus: 0)
         guard native.sampleRate > 0,
+              let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: native.sampleRate, channels: 1, interleaved: false),
               let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: native, to: target)
+              let converter = AVAudioConverter(from: mono, to: target)
         else { throw VoiceprintError.noMicrophone }
         self.target = target
         self.converter = converter
-        lock.withLock { samples.removeAll(keepingCapacity: true) }
-        input.installTap(onBus: 0, bufferSize: 2048, format: native) { [weak self] buffer, _ in
-            guard let self, let target = self.target, let converter = self.converter else { return }
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate) + 32
+        lock.withLock {
+            samples.removeAll(keepingCapacity: true)
+            _level = 0
+        }
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(native.sampleRate * 0.02), format: native) { [weak self] buffer, _ in
+            guard let self, let src = buffer.floatChannelData,
+                  let monoBuf = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength),
+                  let target = self.target, let converter = self.converter else { return }
+            monoBuf.frameLength = buffer.frameLength
+            memcpy(monoBuf.floatChannelData![0], src[0], Int(buffer.frameLength) * MemoryLayout<Float>.size)
+
+            let n = Int(monoBuf.frameLength), p = monoBuf.floatChannelData![0]
+            var e: Float = 0
+            for i in 0..<n { e += p[i] * p[i] }
+            let rms = sqrt(e / Float(max(1, n)))
+            let now01 = min(1, max(0, (20 * log10(max(rms, 1e-6)) + 52) / 34))
+
+            let capacity = AVAudioFrameCount(Double(monoBuf.frameLength) * target.sampleRate / monoBuf.format.sampleRate) + 32
             guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
             var supplied = false
             var error: NSError?
@@ -288,11 +413,14 @@ final class VoiceprintRecorder {
                 if supplied { status.pointee = .noDataNow; return nil }
                 supplied = true
                 status.pointee = .haveData
-                return buffer
+                return monoBuf
             }
             guard error == nil, let channel = converted.floatChannelData?[0] else { return }
             let chunk = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
-            self.lock.withLock { self.samples.append(contentsOf: chunk) }
+            self.lock.withLock {
+                self._level += (now01 - self._level) * (now01 > self._level ? 0.6 : 0.2)
+                self.samples.append(contentsOf: chunk)
+            }
         }
         engine.prepare()
         try engine.start()
@@ -307,6 +435,7 @@ final class VoiceprintRecorder {
         converter = nil
         target = nil
         return lock.withLock {
+            _level = 0
             defer { samples.removeAll(keepingCapacity: false) }
             return samples
         }
@@ -321,6 +450,9 @@ final class Voiceprint: ObservableObject {
     enum Phase: Equatable {
         case idle, preparing, recording, processing, done, failed(String)
     }
+    enum SelfTest: Equatable {
+        case idle, recording(Double), checking, result(score: Float, passed: Bool), failed(String)
+    }
 
     @Published private(set) var profile: VoiceprintProfile?
     @Published private(set) var phase: Phase = .idle
@@ -328,11 +460,26 @@ final class Voiceprint: ObservableObject {
     @Published private(set) var secondsLeft = 15
     @Published private(set) var enabled = false
     @Published private(set) var threshold = 0.55
+    @Published private(set) var selfTest: SelfTest = .idle
 
     private static let seconds = 15.0
+    private static let testSeconds = 3.2
     private var recorder: VoiceprintRecorder?
     private var task: Task<Void, Never>?
+    private var testTask: Task<Void, Never>?
     private var timer: Timer?
+    private var testTimer: Timer?
+
+    /// Thread-safe snapshot so `Ear` and `Agent` apply toggle and threshold changes immediately mid-session.
+    private let configLock = NSLock()
+    private nonisolated(unsafe) var _liveConfig: VoiceprintConfiguration?
+
+    nonisolated var liveConfiguration: VoiceprintConfiguration? {
+        configLock.withLock { _liveConfig }
+    }
+
+    /// Live mic loudness (0...1) while enrolling or running the self-test.
+    var inputLevel: Float { recorder?.level ?? 0 }
 
     private init() {
         profile = VoiceprintStore.load()
@@ -340,12 +487,17 @@ final class Voiceprint: ObservableObject {
         if UserDefaults.standard.object(forKey: "voiceprintThreshold") != nil {
             threshold = min(0.8, max(0.3, UserDefaults.standard.double(forKey: "voiceprintThreshold")))
         }
+        syncLiveConfig()
     }
 
-    var configuration: VoiceprintConfiguration? {
-        guard enabled, let profile, profile.isValid else { return nil }
-        return VoiceprintConfiguration(embedding: profile.embedding, threshold: Float(threshold))
+    private func syncLiveConfig() {
+        let next: VoiceprintConfiguration? = (enabled && profile?.isValid == true)
+            ? profile.map { VoiceprintConfiguration(embedding: $0.embedding, threshold: Float(threshold)) }
+            : nil
+        configLock.withLock { _liveConfig = next }
     }
+
+    var configuration: VoiceprintConfiguration? { liveConfiguration }
 
     func prepareIfNeeded() {
         guard profile != nil else { return }
@@ -363,6 +515,7 @@ final class Voiceprint: ObservableObject {
         guard on ? profile != nil : true else { return }
         enabled = on
         UserDefaults.standard.set(on, forKey: "voiceprintEnabled")
+        syncLiveConfig()
         if on {
             Task {
                 do {
@@ -370,6 +523,7 @@ final class Voiceprint: ObservableObject {
                 } catch {
                     enabled = false
                     UserDefaults.standard.set(false, forKey: "voiceprintEnabled")
+                    syncLiveConfig()
                     phase = .failed(error.localizedDescription)
                 }
             }
@@ -379,10 +533,15 @@ final class Voiceprint: ObservableObject {
     func setThreshold(_ value: Double) {
         threshold = min(0.8, max(0.3, value))
         UserDefaults.standard.set(threshold, forKey: "voiceprintThreshold")
+        syncLiveConfig()
+        if case .result(let score, _) = selfTest {
+            selfTest = .result(score: score, passed: score >= Float(threshold))
+        }
     }
 
     func resetPhase() {
         if phase == .done || isFailed { phase = .idle }
+        if case .failed = selfTest { selfTest = .idle }
     }
 
     private var isFailed: Bool {
@@ -392,6 +551,7 @@ final class Voiceprint: ObservableObject {
 
     func startEnrollment() {
         guard phase != .preparing, phase != .recording, phase != .processing else { return }
+        cancelSelfTest()
         task?.cancel()
         phase = .preparing
         progress = 0
@@ -399,13 +559,7 @@ final class Voiceprint: ObservableObject {
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                switch AVCaptureDevice.authorizationStatus(for: .audio) {
-                case .authorized: break
-                case .notDetermined:
-                    let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-                    guard allowed else { throw VoiceprintError.noMicrophone }
-                default: throw VoiceprintError.noMicrophone
-                }
+                try await ensureMicrophonePermission()
                 try Task.checkCancellation()
                 try await VoiceprintEngine.shared.prepare()
                 try Task.checkCancellation()
@@ -436,6 +590,75 @@ final class Voiceprint: ObservableObject {
         }
     }
 
+    /// Runs a quick 3-second local verification test so the user can see their real match score and calibrate threshold.
+    func startSelfTest() {
+        guard let profile, profile.isValid, phase == .idle else { return }
+        if case .recording = selfTest { return }
+        if case .checking = selfTest { return }
+        testTask?.cancel()
+        selfTest = .recording(0)
+        testTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await ensureMicrophonePermission()
+                try Task.checkCancellation()
+                try await VoiceprintEngine.shared.prepare()
+                try Task.checkCancellation()
+                let recorder = VoiceprintRecorder()
+                try recorder.start()
+                self.recorder = recorder
+                let started = Date()
+                testTimer?.invalidate()
+                let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, case .recording = self.selfTest else { return }
+                        let elapsed = Date().timeIntervalSince(started)
+                        self.selfTest = .recording(min(1, elapsed / Self.testSeconds))
+                    }
+                }
+                RunLoop.main.add(t, forMode: .common)
+                self.testTimer = t
+                try await Task.sleep(for: .seconds(Self.testSeconds))
+                try Task.checkCancellation()
+                testTimer?.invalidate(); testTimer = nil
+                let samples = recorder.stop()
+                self.recorder = nil
+                selfTest = .checking
+                if let score = try await VoiceprintEngine.shared.similarity(samples: samples, profile: profile.embedding) {
+                    selfTest = .result(score: score, passed: score >= Float(threshold))
+                    Log.note(String(format: "voiceprint self-test similarity %.2f vs %.2f", score, threshold))
+                } else {
+                    selfTest = .failed(L("没有听到清晰语音，请对着麦克风说一句再试", "No clear speech detected. Speak a sentence and try again"))
+                }
+            } catch is CancellationError {
+                cancelSelfTest()
+            } catch {
+                testTimer?.invalidate(); testTimer = nil
+                recorder?.cancel(); recorder = nil
+                selfTest = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func cancelSelfTest() {
+        testTask?.cancel(); testTask = nil
+        testTimer?.invalidate(); testTimer = nil
+        if case .recording = selfTest {
+            recorder?.cancel(); recorder = nil
+        }
+        selfTest = .idle
+    }
+
+    private func ensureMicrophonePermission() async throws {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return
+        case .notDetermined:
+            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+            guard allowed else { throw VoiceprintError.noMicrophone }
+        default: throw VoiceprintError.noMicrophone
+        }
+    }
+
     private func finishEnrollment() async {
         timer?.invalidate(); timer = nil
         let samples = recorder?.stop() ?? []
@@ -454,6 +677,8 @@ final class Voiceprint: ObservableObject {
             self.profile = profile
             enabled = true
             UserDefaults.standard.set(true, forKey: "voiceprintEnabled")
+            syncLiveConfig()
+            selfTest = .idle
             phase = .done
             Log.note(String(format: "voiceprint enrolled, %.1f active seconds", result.activeSeconds))
         } catch {
@@ -464,6 +689,7 @@ final class Voiceprint: ObservableObject {
     func cancelEnrollment() {
         task?.cancel(); task = nil
         timer?.invalidate(); timer = nil
+        cancelSelfTest()
         recorder?.cancel(); recorder = nil
         progress = 0
         phase = .idle
@@ -475,7 +701,9 @@ final class Voiceprint: ObservableObject {
         profile = nil
         enabled = false
         UserDefaults.standard.set(false, forKey: "voiceprintEnabled")
+        syncLiveConfig()
         phase = .idle
+        selfTest = .idle
         Log.note("voiceprint removed")
     }
 

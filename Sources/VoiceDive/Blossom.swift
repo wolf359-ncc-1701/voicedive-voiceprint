@@ -15,6 +15,7 @@ enum BlossomMode: Equatable {
 struct Blossom: View {
     var mode: BlossomMode
     var muted = false
+    var voiceprint = false
     var size: CGFloat = 96
     var loud: () -> Float = { 0 }
 
@@ -117,7 +118,7 @@ struct Blossom: View {
                     LinearGradient(
                         colors: [
                             Color.white.opacity(reduceTransparency ? 0.9 : 0.72),
-                            Look.ice.opacity(mode == .asking ? 0.72 : 0.46),
+                            (voiceprint && mode == .listening ? Color(red: 0.34, green: 0.86, blue: 0.72) : Look.ice).opacity(mode == .asking ? 0.72 : voiceprint && mode == .listening ? 0.68 : 0.46),
                             Color.white.opacity(0.20),
                         ],
                         startPoint: .topLeading,

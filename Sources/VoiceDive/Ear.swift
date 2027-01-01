@@ -4,18 +4,20 @@ import DiveCore
 
 /// Open microphone plus on-device streaming recognition. Audio never leaves this Mac.
 final class Ear: @unchecked Sendable {
-    struct Heard: Sendable { var text = ""; var changedAt = 0.0; var voiceAt = 0.0; var settled = false }
+    struct Heard: Sendable { var text = ""; var changedAt = 0.0; var voiceAt = 0.0; var speechStart = 0.0; var settled = false }
     private let engine = AVAudioEngine()
     private var analyzer: SpeechAnalyzer?
     private var transcriber: SpeechTranscriber?
     private var feed: AsyncStream<AnalyzerInput>.Continuation?
     private var results: Task<Void, Never>?
     private let lock = NSLock()
-    private var finals = "", volatile = "", volatileEnd = 0.0, changedAt = 0.0, voiceAt = 0.0, floor: Float = 0.002, peak: Float = 0
+    private var finals = "", volatile = "", volatileEnd = 0.0, changedAt = 0.0, voiceAt = 0.0, speechStart = 0.0, floor: Float = 0.002, peak: Float = 0
     private var samples = 0.0, rate = 16000.0, cutoff = 0.0, flushedFor = 0.0
     private(set) var running = false
-    private(set) var voiceprinting = false
-    private var gate: VoiceGate?
+    private let gate = VoiceGate()
+    private var voiceprintProvider: (@Sendable () -> VoiceprintConfiguration?)?
+    /// Live state of speaker verification — reflects toggles immediately mid-session.
+    var voiceprinting: Bool { lock.withLock { voiceprintProvider }?() != nil }
     private static let pause = ProcessInfo.processInfo.environment["VOICEDIVE_PAUSE"].flatMap(Double.init) ?? 0.18
     var muted = false
     private(set) var echoCancelling = false
@@ -26,7 +28,7 @@ final class Ear: @unchecked Sendable {
         try? await a.setContext(c)
     }
 
-    var heard: Heard { lock.withLock { Heard(text: Punctuation.tidy(String((finals + volatile).drop { $0.isPunctuation || $0.isWhitespace })), changedAt: changedAt, voiceAt: voiceAt, settled: volatile.isEmpty && !finals.isEmpty) } }
+    var heard: Heard { lock.withLock { Heard(text: Punctuation.tidy(String((finals + volatile).drop { $0.isPunctuation || $0.isWhitespace })), changedAt: changedAt, voiceAt: voiceAt, speechStart: speechStart, settled: volatile.isEmpty && !finals.isEmpty) } }
 
     enum Failure: LocalizedError {
         case mic, language, format
@@ -70,7 +72,12 @@ final class Ear: @unchecked Sendable {
             var s = final && !s.contains(where: { $0.isLetter || $0.isNumber }) && end >= volatileEnd - 0.1 && volatile.contains(where: \.isLetter) ? volatile : s
             if let a = finals.last, let b = s.first, a.isASCII, b.isASCII, !a.isWhitespace, b.isLetter || b.isNumber { s = " " + s }
             if final { finals += s; volatile = "" } else { volatile = s; volatileEnd = end }
-            if finals + volatile != before { changedAt = CACurrentMediaTime() }
+            let nowText = finals + volatile
+            if nowText != before {
+                let now = CACurrentMediaTime()
+                changedAt = now
+                if speechStart == 0, !nowText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { speechStart = max(0, now - 0.7) }
+            }
         }
     }
     private var _loud: Float = 0
@@ -80,11 +87,17 @@ final class Ear: @unchecked Sendable {
     var level: (peak: Float, floor: Float) { lock.withLock { (peak, floor) } }
     /// Forget the current utterance; later results for the same audio are ignored.
     func consume() {
-        lock.withLock { finals = ""; volatile = ""; cutoff = samples / rate; changedAt = CACurrentMediaTime(); peak = 0 }
+        lock.withLock { finals = ""; volatile = ""; speechStart = 0; cutoff = samples / rate; changedAt = CACurrentMediaTime(); peak = 0 }
         let a = analyzer; Task { try? await a?.finalize(through: nil) }
     }
 
-    func start(voiceprint: VoiceprintConfiguration? = nil, status: @escaping @Sendable (String) -> Void) async throws {
+    /// Verifies a committed utterance against the enrolled speaker template over the parallel ring buffer.
+    func verifyUtterance(from start: Double, to end: Double, allowShortFallback: Bool = false) async -> VoiceGate.Verdict {
+        guard let config = lock.withLock({ voiceprintProvider })?() else { return .allow(score: nil) }
+        return await gate.verify(from: start, to: end, configuration: config, allowShortFallback: allowShortFallback)
+    }
+
+    func start(voiceprint: (@Sendable () -> VoiceprintConfiguration?)? = nil, status: @escaping @Sendable (String) -> Void) async throws {
         guard !running else { return }
         #if DEBUG || FILM
         if Film.folder != nil { let f = try await prepare(status: status); running = true; Film.play(into: self, f) { [weak self] in self?.running == true }; return }
@@ -99,20 +112,18 @@ final class Ear: @unchecked Sendable {
         } catch { Log.note("voice processing unavailable") }
         let native = input.outputFormat(forBus: 0)
         guard native.sampleRate > 0, let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: native.sampleRate, channels: 1, interleaved: false), let conv = AVAudioConverter(from: mono, to: f) else { throw Failure.format }
-        let gate = voiceprint.map { configuration in
-            VoiceGate(configuration: configuration) { [weak self] buffer in self?.push(buffer, conv, f) }
-        }
-        self.gate = gate
-        voiceprinting = gate != nil
+        gate.reset()
+        lock.withLock { voiceprintProvider = voiceprint }
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(native.sampleRate * 0.02), format: native) { [weak self] b, _ in
             guard let self, !self.muted, let src = b.floatChannelData, let m = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: b.frameLength) else { return }
             m.frameLength = b.frameLength; memcpy(m.floatChannelData![0], src[0], Int(b.frameLength) * 4)
-            if let gate { gate.submit(m) } else { self.push(m, conv, f) }
+            if self.voiceprinting { self.gate.append(m, at: CACurrentMediaTime()) }
+            self.push(m, conv, f)
         }
         engine.prepare()
-        do { try engine.start() } catch { gate?.finish(); self.gate = nil; voiceprinting = false; throw error }
+        do { try engine.start() } catch { gate.reset(); lock.withLock { voiceprintProvider = nil }; throw error }
         running = true
-        Log.note("mic on, echo cancelling \(echoCancelling)\(voiceprinting ? ", voiceprint on" : "")")
+        Log.note("mic on, echo cancelling \(echoCancelling)\(voiceprinting ? ", voiceprint parallel ring on" : "")")
     }
 
     func push(_ m: AVAudioPCMBuffer, _ conv: AVAudioConverter, _ f: AVAudioFormat) {
@@ -129,7 +140,10 @@ final class Ear: @unchecked Sendable {
             peak = max(peak, rms)
             let now01 = min(1, max(0, (20 * log10(max(rms, 1e-6)) + 52) / 34))   // quiet room to clear speech
             _loud += (now01 - _loud) * (now01 > _loud ? 0.6 : 0.18)
-            if rms > max(0.0025, floor * 3) { voiceAt = now }
+            if rms > max(0.0025, floor * 3) {
+                voiceAt = now
+                if speechStart == 0 { speechStart = now }
+            }
             samples += Double(out.frameLength)
             // Words can arrive from speech too quiet for the level check; then their arrival marks the voice.
             let last = !volatile.isEmpty && changedAt > voiceAt + 1 ? changedAt : voiceAt
@@ -143,11 +157,11 @@ final class Ear: @unchecked Sendable {
     func stop() {
         guard running || analyzer != nil else { return }
         if running { if engine.isRunning { engine.inputNode.removeTap(onBus: 0); engine.stop() }; running = false }
-        gate?.finish(); gate = nil; voiceprinting = false
+        gate.reset(); lock.withLock { voiceprintProvider = nil }
         feed?.finish(); feed = nil; results?.cancel(); results = nil
         let a = analyzer; analyzer = nil; transcriber = nil
         Task { await a?.cancelAndFinishNow() }
-        lock.withLock { finals = ""; volatile = ""; volatileEnd = 0; samples = 0; cutoff = 0 }
+        lock.withLock { finals = ""; volatile = ""; volatileEnd = 0; speechStart = 0; samples = 0; cutoff = 0 }
         Log.note("mic off")
     }
 

@@ -26,7 +26,9 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     func start(_ d: SCDisplay, hiding: [SCRunningApplication], on q: DispatchQueue) async throws {
         let c = SCStreamConfiguration()
         let scale = CGFloat(CGDisplayCopyDisplayMode(d.displayID)?.pixelWidth ?? d.width) / CGFloat(max(1, d.width))
-        c.width = Int(frame.width * scale); c.height = Int(frame.height * scale)
+        let rawW = frame.width * scale, rawH = frame.height * scale
+        let cap = min(1, 2560 / max(1, max(rawW, rawH)))
+        c.width = max(1, Int((rawW * cap).rounded())); c.height = max(1, Int((rawH * cap).rounded()))
         c.pixelFormat = kCVPixelFormatType_32BGRA; c.showsCursor = false
         c.minimumFrameInterval = CMTime(value: 1, timescale: 10); c.queueDepth = 4
         let s = SCStream(filter: SCContentFilter(display: d, excludingApplications: hiding, exceptingWindows: []), configuration: c, delegate: self)
@@ -64,6 +66,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
 final class Eyes: @unchecked Sendable {
     private let q = DispatchQueue(label: "eyes", qos: .userInitiated)
     private let work = DispatchQueue(label: "eyes.read", qos: .userInitiated)
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let lock = NSLock()
     private var _state = ScreenState()
     private var feeds: [Feed] = []
@@ -295,7 +298,7 @@ final class Eyes: @unchecked Sendable {
         let crop = CGRect(x: (area.minX - display.minX) * k, y: H - (area.maxY - display.minY) * k, width: area.width * k, height: area.height * k)
         let s = min(1, maxSide / max(crop.width, crop.height))
         let img = CIImage(cvPixelBuffer: px).cropped(to: crop).transformed(by: .init(translationX: -crop.minX, y: -crop.minY)).transformed(by: .init(scaleX: s, y: s))
-        guard let d = CIContext().jpegRepresentation(of: img, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.7]) else { return nil }
+        guard let d = ciContext.jpegRepresentation(of: img, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.7]) else { return nil }
         return (d, area)
     }
     /// A file open in a code editor, or a browser's address bar, takes text too, but it is no place for a message.

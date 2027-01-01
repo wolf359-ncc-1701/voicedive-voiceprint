@@ -2,12 +2,18 @@ name: Build VoiceDive with voiceprint
 
 on:
   workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run swift test (DiveCoreTests) before bundling"
+        type: boolean
+        default: true
   push:
-    branches: [voiceprint]
+    branches: [voiceprint, main]
     paths:
       - "Package.swift"
       - "Package.resolved"
       - "Sources/**"
+      - "Tests/**"
       - "packaging/**"
       - "scripts/bundle.sh"
       - ".github/workflows/build-voiceprint.yml"
@@ -29,6 +35,20 @@ jobs:
         run: |
           xcode-select -p
           swift --version
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: swift test
 
       - name: Build and sign the app bundle
         run: |

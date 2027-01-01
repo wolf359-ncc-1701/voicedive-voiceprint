@@ -27,7 +27,7 @@ import DiveCore
         #if DEBUG || FILM
         Film.watch(agent)
         #endif
-        panel = Panel { HUD(agent: agent, place: $0, start: { [weak self] in self?.toggle() }, setUp: { [weak self] in self?.openSetup() }) }
+        panel = Panel { HUD(agent: agent, place: $0, start: { [weak self] in self?.toggle() }, setUp: { [weak self] in self?.openSetup() }, openVoiceprint: { [weak self] in self?.openVoiceprint() }) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength); item.button?.image = Look.menuBar(on: false)
         let m = NSMenu(); m.delegate = self; m.autoenablesItems = false
         for i in [talk, .separator(), window, voice, ack, ask, voiceprint, .separator(), memory, set, language, .separator(), stats, quit] { m.addItem(i) }

@@ -9,6 +9,7 @@ struct HUD: View {
     @ObservedObject var place: Place
     let start: () -> Void
     let setUp: () -> Void
+    var openVoiceprint: () -> Void = {}
 
     @State private var typed = ""
     @State private var hovering = false
@@ -59,7 +60,8 @@ struct HUD: View {
                     instant: place.instantText,
                     confirms: agent.question != nil,
                     confirm: { agent.settle(true) },
-                    cancel: { agent.settle(false) }
+                    cancel: { agent.settle(false) },
+                    dismiss: { agent.dismissTranscript() }
                 )
                 .transition(surfaceTransition)
             } else if let label = agent.surfaceLabel {
@@ -81,7 +83,7 @@ struct HUD: View {
     private var orb: some View {
         ZStack {
             Button(action: primaryAction) {
-                Blossom(mode: blossomMode, muted: agent.muted, size: active ? 92 : 68) { [ear = agent.ear] in ear.loud }
+                Blossom(mode: blossomMode, muted: agent.muted, voiceprint: active && agent.voiceprintActive, size: active ? 92 : 68) { [ear = agent.ear] in ear.loud }
                     .scaleEffect(hovering ? 1.035 : 1)
                     .animation(.spring(response: 0.32, dampingFraction: 0.76), value: hovering)
                     .contentShape(Circle())
@@ -102,8 +104,10 @@ struct HUD: View {
                     .frame(width: 20, height: 20)
                     .background(badge.colour, in: .circle)
                     .overlay { Circle().stroke(.white.opacity(0.5), lineWidth: 0.7) }
+                    .shadow(color: badge.colour.opacity(0.35), radius: 4, y: 1.5)
                     .offset(x: -32, y: 28)
-                    .accessibilityHidden(true)
+                    .help(badge.help)
+                    .accessibilityLabel(badge.help)
             }
         }
         .frame(width: active ? 108 : 82, height: active ? 106 : 78)
@@ -124,6 +128,10 @@ struct HUD: View {
 
     private var surfaceMenu: some View {
         Menu {
+            if agent.used.sessions > 0 {
+                Text(agent.usedNow.text)
+                Divider()
+            }
             if busy {
                 Button(action: { agent.halt() }) {
                     Label(L("停止", "Stop"), systemImage: "stop.fill")
@@ -139,6 +147,14 @@ struct HUD: View {
                 Label(agent.silent ? L("打开语音回复", "Turn Spoken Replies On") : L("只用文字回复", "Text Replies Only"), systemImage: agent.silent ? "speaker.wave.2.fill" : "speaker.slash.fill")
             }
             Divider()
+            if agent.voiceprint.profile != nil {
+                Button { agent.voiceprint.setEnabled(!agent.voiceprint.enabled) } label: {
+                    Label(agent.voiceprintActive ? L("关闭声纹过滤（只认你）", "Turn Off Voiceprint Filter") : L("开启只识别我的声音", "Only Recognize My Voice"), systemImage: agent.voiceprintActive ? "person.wave.2.fill" : "person.wave.2")
+                }
+            }
+            Button { openVoiceprint() } label: {
+                Label(agent.voiceprint.profile != nil ? L("声纹设置…", "Voiceprint Settings…") : L("录入我的声纹…", "Enroll My Voice…"), systemImage: "waveform.badge.mic")
+            }
             Button { setUp() } label: {
                 Label(agent.missing.isEmpty && !agent.keyless ? L("权限与连接…", "Permissions & Connection…") : L("补齐权限与连接…", "Resolve Permissions…"), systemImage: "gearshape")
             }
@@ -162,10 +178,11 @@ struct HUD: View {
         .accessibilityLabel(L("更多控制", "More controls"))
     }
 
-    private var badge: (symbol: String, colour: Color)? {
-        if agent.muted { return ("mic.slash.fill", Color(red: 0.88, green: 0.29, blue: 0.34)) }
-        if agent.silent { return ("speaker.slash.fill", Color(red: 0.33, green: 0.38, blue: 0.52)) }
-        if !agent.missing.isEmpty || agent.keyless { return ("exclamationmark", Color(red: 0.94, green: 0.55, blue: 0.25)) }
+    private var badge: (symbol: String, colour: Color, help: String)? {
+        if agent.muted { return ("mic.slash.fill", Color(red: 0.88, green: 0.29, blue: 0.34), L("已静音", "Muted")) }
+        if agent.silent { return ("speaker.slash.fill", Color(red: 0.33, green: 0.38, blue: 0.52), L("仅文字回复", "Text replies only")) }
+        if !agent.missing.isEmpty || agent.keyless { return ("exclamationmark", Color(red: 0.94, green: 0.55, blue: 0.25), L("需要补齐权限或模型连接", "Permissions or model setup needed")) }
+        if active && agent.voiceprintActive { return ("person.wave.2.fill", Color(red: 0.16, green: 0.68, blue: 0.56), L("只识别我的声音", "Only recognizing your voice")) }
         return nil
     }
 
@@ -216,6 +233,7 @@ private struct ActionLabel: View {
         case .activity: Look.blue
         case .success: Color(red: 0.30, green: 0.72, blue: 0.58)
         case .warning: Color(red: 0.94, green: 0.55, blue: 0.30)
+        case .muted: Color.secondary.opacity(0.75)
         }
     }
 
@@ -224,10 +242,10 @@ private struct ActionLabel: View {
             Circle()
                 .fill(tint)
                 .frame(width: 6, height: 6)
-                .shadow(color: tint.opacity(0.65), radius: 4)
+                .shadow(color: tint.opacity(label.tone == .muted ? 0.2 : 0.65), radius: 4)
             Text(label.text)
                 .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.primary.opacity(0.9))
+                .foregroundStyle(.primary.opacity(label.tone == .muted ? 0.72 : 0.92))
                 .lineLimit(1)
         }
         .padding(.leading, 12)
@@ -244,6 +262,10 @@ private struct TranscriptCard: View {
     let confirms: Bool
     let confirm: () -> Void
     let cancel: () -> Void
+    let dismiss: () -> Void
+
+    @State private var hovering = false
+    @State private var copied = false
 
     private var symbol: String {
         switch transcript.kind {
@@ -277,21 +299,10 @@ private struct TranscriptCard: View {
             if confirms {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    Button(action: cancel) {
-                        Image(systemName: "xmark")
-                            .frame(width: 29, height: 29)
-                    }
-                    .buttonStyle(.plain)
-                    .background(.primary.opacity(0.08), in: .circle)
-                    .accessibilityLabel(L("取消", "Cancel"))
-                    Button(action: confirm) {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.white)
-                            .frame(width: 29, height: 29)
-                            .background(tint, in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L("确认", "Confirm"))
+                    Button(L("取消", "Cancel"), action: cancel)
+                        .buttonStyle(Chip(strong: false))
+                    Button(L("确认", "Confirm"), action: confirm)
+                        .buttonStyle(Chip(strong: true))
                 }
             }
         }
@@ -299,6 +310,44 @@ private struct TranscriptCard: View {
         .padding(.vertical, 14)
         .frame(width: Panel.wide, alignment: .leading)
         .glassSurface(cornerRadius: 24)
+        .overlay(alignment: .topTrailing) {
+            if hovering, !confirms {
+                HStack(spacing: 4) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(transcript.text, forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.4))
+                            copied = false
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(copied ? Color(red: 0.22, green: 0.72, blue: 0.54) : .secondary)
+                            .frame(width: 22, height: 22)
+                            .background(.ultraThinMaterial, in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help(copied ? L("已复制", "Copied") : L("复制文字", "Copy text"))
+
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(.ultraThinMaterial, in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("收起", "Dismiss"))
+                }
+                .padding(.top, 9)
+                .padding(.trailing, 10)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.16), value: hovering)
         .accessibilityElement(children: .contain)
     }
 }

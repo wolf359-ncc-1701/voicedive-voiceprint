@@ -101,6 +101,38 @@ private func item(_ kind: String, _ name: String, secure: Bool = false) -> Scree
         #expect(Gate.direct(.click(item("会话", "张伟")), goal: "打开张伟的聊天", bundleID: "x") == .allow)
         guard case .deny = Gate.direct(ret, goal: "写一句我晚点到", bundleID: "com.tencent.xinWeChat") else { Issue.record("sent without being told"); return }
     }
+    @Test func sendShortcutsRequireConfirmation() {
+        let cmdReturn = Action.key(KeyCombo("return", ["cmd"]))
+        let cmdShiftD = Action.key(KeyCombo("d", ["cmd", "shift"]))
+        guard case .confirm = Gate.check(cmdReturn, bundleID: "com.google.Chrome") else { Issue.record("cmd+return not gated"); return }
+        guard case .confirm = Gate.check(cmdShiftD, bundleID: "com.apple.mail") else { Issue.record("cmd+shift+d not gated"); return }
+        #expect(Gate.check(cmdReturn, bundleID: "com.google.Chrome", userSaidIt: true) == .allow)
+        #expect(Gate.check(cmdShiftD, bundleID: "com.apple.mail", userSaidIt: true) == .allow)
+        guard case .deny = Gate.direct(cmdReturn, goal: "写一封邮件给老板", bundleID: "com.google.Chrome") else { Issue.record("cmd+return bypassed direct"); return }
+        guard case .deny = Gate.direct(cmdShiftD, goal: "起草一封邮件，先别发", bundleID: "com.apple.mail") else { Issue.record("cmd+shift+d bypassed direct"); return }
+        #expect(Gate.direct(cmdReturn, goal: "把这封邮件发出去", bundleID: "com.google.Chrome") == .allow)
+        #expect(Gate.direct(cmdShiftD, goal: "发送这封邮件", bundleID: "com.apple.mail") == .allow)
+    }
+    @Test func negationsAndReadOnlyQueriesDoNotAuthorizeActions() {
+        let sendBtn = Action.click(item("按钮", "发送"))
+        let delBtn = Action.click(item("按钮", "删除"))
+        for denied in [
+            "帮我起草一封邮件，先别发",
+            "写一封邮件给张伟，不要发送",
+            "帮我给张伟发消息，先别发出去",
+            "写好了先不发，我看看",
+            "看看张伟刚才发了什么",
+            "看看已发送的邮件",
+            "Draft an email to Sam, don't send it",
+            "Write a reply without sending",
+            "Do not delete that file",
+        ] {
+            guard case .deny = Gate.direct(sendBtn, goal: denied, bundleID: "x") else { Issue.record("should deny send on: \(denied)"); return }
+        }
+        guard case .deny = Gate.direct(delBtn, goal: "别删这个文件", bundleID: "x") else { Issue.record("should deny delete on negation"); return }
+        #expect(Gate.direct(sendBtn, goal: "不要改标题，直接发送", bundleID: "x") == .allow)
+        #expect(Gate.direct(sendBtn, goal: "不要删除，直接发送", bundleID: "x") == .allow)
+    }
     @Test func onlyWebAddresses() {
         #expect(Gate.check(.openURL("https://example.com"), bundleID: "x") == .allow)
         for u in ["mailto:a@b.example?subject=s", "lark://applink.feishu.cn/client/calendar/event/create?startTime=1", Page.calendarFile.absoluteString] { #expect(Gate.check(.openURL(u), bundleID: "x") == .allow) }
