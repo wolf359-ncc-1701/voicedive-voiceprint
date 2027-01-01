@@ -83,7 +83,7 @@ actor VoiceprintEngine {
 
     /// `samples` are 16 kHz mono Float32. Quiet gaps are removed before making the template.
     func enroll(samples: [Float]) async throws -> (embedding: [Float], activeSeconds: Double) {
-        let voiced = Self.voiced(samples)
+        let voiced = Self.voiced(samples, minimumGate: 0.00045)
         guard voiced.count >= 16_000 * 2 else { throw VoiceprintError.noSpeech }
         let embedding = try await embedding(voiced)
         return (embedding, Double(voiced.count) / 16_000)
@@ -108,8 +108,8 @@ actor VoiceprintEngine {
         return zip(a, b).reduce(Float.zero) { $0 + $1.0 * $1.1 }
     }
 
-    /// Keep 20 ms frames that contain speech relative to the loudest frame in the recording.
-    nonisolated static func voiced(_ samples: [Float]) -> [Float] {
+    /// Keep 20 ms frames above both a minimum level and the recording's own noise floor.
+    nonisolated static func voiced(_ samples: [Float], minimumGate: Float = 0.0012) -> [Float] {
         let frame = 320
         guard samples.count >= frame else { return [] }
         var energies: [Float] = []
@@ -121,8 +121,11 @@ actor VoiceprintEngine {
             energies.append(sqrt(sum / Float(frame)))
             offset += frame
         }
-        let peak = energies.max() ?? 0
-        let gate = max(0.0025, peak * 0.10)
+        guard let peak = energies.max(), peak >= minimumGate else { return [] }
+        let sorted = energies.sorted()
+        let noise = sorted[min(sorted.count - 1, sorted.count / 10)]
+        guard peak >= noise * 1.8 else { return [] }
+        let gate = min(peak * 0.5, max(minimumGate, peak * 0.06, noise * 2.5))
         var out: [Float] = []
         out.reserveCapacity(samples.count / 2)
         for (index, energy) in energies.enumerated() where energy >= gate {
