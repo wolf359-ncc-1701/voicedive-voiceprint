@@ -10,6 +10,7 @@ internal sealed record Preferences
     public string Slow { get; init; } = Brain.DefaultSlowModel;
     public bool Online { get; init; }
     public bool Microphone { get; init; }
+    public string AsrModelId { get; init; } = "";
     public bool Spoken { get; init; }
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VoiceDive");
     public static Preferences Load(string directory)
@@ -17,7 +18,8 @@ internal sealed record Preferences
         try
         {
             var prefs = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Path.Combine(directory, "settings.json")));
-            if (prefs != null && ValidModel(prefs.Fast) && ValidModel(prefs.Slow)) return prefs;
+            if (prefs != null && ValidModel(prefs.Fast) && ValidModel(prefs.Slow))
+                return prefs with { AsrModelId = prefs.AsrModelId ?? "" };
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
         return new();

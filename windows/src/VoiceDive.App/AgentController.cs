@@ -16,6 +16,7 @@ internal sealed class AgentController : IDisposable
     private readonly DesktopAutomation desktop;
     private readonly CommandPlanner planner;
     private readonly LocalVoice speaker = new();
+    private readonly SpeechModelCache speechModels = new();
     private readonly IVoiceprintVerifier verifier;
     private readonly IWindowVision vision;
     private readonly CancellationTokenSource lifetime = new();
@@ -89,6 +90,7 @@ internal sealed class AgentController : IDisposable
     public void Configure(Preferences settings)
     {
         Stop();
+        if (!settings.Microphone || Settings.AsrModelId != settings.AsrModelId) speechModels.Clear();
         brain?.Dispose();
         brain = null;
         Settings = settings;
@@ -206,7 +208,7 @@ internal sealed class AgentController : IDisposable
                 }
                 if (Settings.Microphone)
                 {
-                    Report("正在听", "请说一条指令。按 Q + 空格取消，或选择键入。", true);
+                    Report("准备语音", "正在初始化本机识别引擎…", true);
                     typed = await ListenAsync(book.Pause, ct);
                     ct.ThrowIfCancellationRequested();
                 }
@@ -345,32 +347,53 @@ internal sealed class AgentController : IDisposable
 
     private async Task<string?> ListenAsync(double? pause, CancellationToken ct)
     {
+        IAudioRecognizer? recognizer = null;
         try
         {
+            var input = await SpeechInput.OpenAsync(Settings.AsrModelId, pause, ct, speechModels);
+            recognizer = input.Recognizer;
+            ct.ThrowIfCancellationRequested();
+            window.AsrStatus(input.Status);
+            if (recognizer == null) return null;
             var ring = new AudioRing();
-            using var recognizer = new WindowsRecognizer { Pause = TimeSpan.FromSeconds(pause ?? .65) };
             using var mic = new Microphone(ring);
             var completion = new TaskCompletionSource<Utterance?>(TaskCreationOptions.RunContinuationsAsynchronously);
             recognizer.Recognized += u => completion.TrySetResult(u);
             recognizer.Failed += () => completion.TrySetResult(null);
             mic.Disconnected += () => completion.TrySetResult(null);
             mic.Frame += recognizer.Accept;
-            recognizer.Start();
             mic.Start();
+            Report("正在听", input.Status.Length == 0
+                ? "请说一条指令。按 Q + 空格取消，或选择键入。"
+                : input.Status + "请说一条指令。", true);
             var phrase = await completion.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
-            if (phrase == null) return null;
+            ct.ThrowIfCancellationRequested();
+            if (phrase == null)
+            {
+                window.AsrStatus(input.Status + "录音设备或识别中断，已切换到文字输入。");
+                return null;
+            }
             var samples = ring.Slice(phrase.Start, phrase.End);
-            mic.Stop();
-            recognizer.Stop();
             try
             {
+                mic.Stop();
+                // Capture is detached. Dispose the native recognizer once on a worker in finally.
                 if (await verifier.AcceptAsync(samples, ct)) return phrase.Text;
                 throw new OperationCanceledException();
             }
             finally { Array.Clear(samples); }
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception) { return null; }
+        catch (TimeoutException) { return null; }
+        catch (Exception)
+        {
+            window.AsrStatus("本机语音或麦克风不可用，已切换到文字输入。");
+            return null;
+        }
+        finally
+        {
+            if (recognizer != null) await Task.Run(recognizer.Dispose);
+        }
     }
 
     public void Dispose()
@@ -382,6 +405,7 @@ internal sealed class AgentController : IDisposable
         lifetime.Cancel();
         hook.Dispose();
         text.Dispose();
+        speechModels.Dispose();
         speaker.Dispose();
         brain?.Dispose();
         lifetime.Dispose();

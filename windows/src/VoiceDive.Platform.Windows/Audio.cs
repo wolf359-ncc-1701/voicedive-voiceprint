@@ -12,6 +12,23 @@ public static class AudioClock
     public static double Now => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
 }
 
+// WASAPI callbacks can be delivered in bursts. Anchor the first one to AudioClock and
+// advance both the ring and the recognizer by sample count, never by scheduler jitter.
+internal sealed class CaptureTimeline
+{
+    private double origin = double.NaN;
+    private long count;
+    public double Advance(int samples, double now)
+    {
+        if (samples <= 0 || !double.IsFinite(now)) throw new ArgumentOutOfRangeException();
+        if (double.IsNaN(origin)) origin = now - samples / (double)AudioRing.Rate;
+        count += samples;
+        double end = origin + count / (double)AudioRing.Rate;
+        if (Math.Abs(now - end) > .5) throw new InvalidOperationException("录音设备时钟中断。");
+        return end;
+    }
+}
+
 public sealed class AudioRing
 {
     public const int Rate = 16000;
@@ -146,18 +163,24 @@ public sealed class Microphone : IDisposable
         try
         {
             var converter = new MonoConverter(input.WaveFormat);
+            var timeline = new CaptureTimeline();
             input.DataAvailable += (_, e) =>
             {
                 try
                 {
                     var block = converter.Convert(e.Buffer.AsSpan(0, e.BytesRecorded));
-                    lock (sync)
+                    try
                     {
-                        if (device != input || block.Length == 0) return;
-                        var end = AudioClock.Now;
-                        ring.Append(block, end);
-                        Frame?.Invoke(block, end);
+                        lock (sync)
+                        {
+                            if (device != input || block.Length == 0) return;
+                            var end = timeline.Advance(block.Length, AudioClock.Now);
+                            ring.Append(block, end);
+                            // Subscribers must consume or copy before returning to WASAPI.
+                            Frame?.Invoke(block, end);
+                        }
                     }
+                    finally { Array.Clear(block); }
                 }
                 catch (Exception) { if (device == input) Disconnected?.Invoke(); }
             };

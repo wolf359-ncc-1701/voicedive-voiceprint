@@ -17,6 +17,11 @@ public interface ISpeechRecognizer : IDisposable
     void Stop();
 }
 
+public interface IAudioRecognizer : ISpeechRecognizer
+{
+    event Action? Failed;
+}
+
 public interface IVoiceprintVerifier
 {
     bool Enrolled { get; }
@@ -106,7 +111,7 @@ internal sealed class PcmPipe : Stream
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }
 
-public sealed class WindowsRecognizer : ISpeechRecognizer
+public sealed class WindowsRecognizer : IAudioRecognizer
 {
     private SpeechRecognitionEngine? engine;
     private PcmPipe? pipe;

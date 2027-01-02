@@ -74,38 +74,60 @@
     </Grid>
    </Border>
   </Grid>
-  <ScrollViewer x:Name="SettingsPane" Grid.Row="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="0,14,0,10">
-   <StackPanel Margin="0,0,12,0">
-    <TextBlock Text="模型连接" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,6"/>
-    <TextBlock x:Name="KeyStatus" Style="{StaticResource Note}" Text="未保存密钥。无需密钥即可使用本地固定指令。"/>
-    <Grid Margin="0,8,0,11">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-     <PasswordBox x:Name="ApiKey" AutomationProperties.Name="OpenRouter 密钥" Padding="10,7" MaxLength="4096" VerticalContentAlignment="Center" BorderBrush="#DCDDEA" PasswordChar="●"/>
-     <Button Grid.Column="1" Content="测试连接" x:Name="TestKey" Click="TestKeyClick" Margin="8,0"/>
-     <Button Grid.Column="2" Content="清除密钥" Click="ClearKeyClick"/>
-    </Grid>
-    <UniformGrid Columns="2">
-     <StackPanel Margin="0,0,6,0"><TextBlock Text="快速决策模型" Style="{StaticResource Note}" Margin="0,0,0,4"/><TextBox x:Name="Fast" MaxLength="128"/></StackPanel>
-     <StackPanel Margin="6,0,0,0"><TextBlock Text="复杂任务模型" Style="{StaticResource Note}" Margin="0,0,0,4"/><TextBox x:Name="Slow" MaxLength="128"/></StackPanel>
-    </UniformGrid>
-    <CheckBox x:Name="Online" Margin="0,8,0,0" Content="允许将指令、相关记忆与前台控件文字发给 OpenRouter"/>
-    <Separator Margin="0,10" Background="#E3E4EF"/>
-    <TextBlock Text="语音与记忆" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,6"/>
-    <CheckBox x:Name="UseMic" Content="快捷键启动 Windows 本机语音识别"/>
-    <TextBlock Style="{StaticResource Note}" Text="仅在会话中采集。未安装可用语音包时转到文字输入。此版未启用声纹过滤。"/>
-    <Grid Margin="0,8,0,0">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
-     <CheckBox x:Name="Spoken" Content="本机语音播报"/>
-     <TextBlock Grid.Column="1" Text="应声词" Style="{StaticResource Note}" Margin="0,0,12,0"/>
-     <TextBox Grid.Column="2" x:Name="Ack" MaxLength="12"/>
-    </Grid>
-    <DockPanel Margin="0,14,0,5">
-     <Button DockPanel.Dock="Right" Content="保存设置" Click="SaveClick" Style="{StaticResource Primary}" Padding="21,6"/>
-     <Button Content="打开记忆文档" Click="MemoryClick" HorizontalAlignment="Left"/>
-    </DockPanel>
-    <TextBlock x:Name="SaveStatus" Style="{StaticResource Note}" Text="密钥由 Windows DPAPI 加密，仅供当前用户使用。"/>
-   </StackPanel>
-  </ScrollViewer>
+  <Grid x:Name="SettingsPane" Grid.Row="1" Visibility="Collapsed" Margin="0,14,0,10">
+   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="0,0,10,0">
+     <DockPanel>
+      <CheckBox x:Name="UseMic" DockPanel.Dock="Right" Content="按 Q + 空格启动麦克风"/>
+      <TextBlock Text="本机语音识别" FontSize="18" FontWeight="SemiBold"/>
+     </DockPanel>
+     <TextBlock Style="{StaticResource Note}" Text="仅在会话中收音，不保存录音。当前未启用声纹过滤。"/>
+     <Grid Margin="0,8,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <ComboBox x:Name="AsrPicker" MinHeight="35" FontSize="13" Padding="9,5"
+        AutomationProperties.Name="本机语音识别引擎" SelectionChanged="AsrSelectionChanged"
+        VerticalContentAlignment="Center" DisplayMemberPath="Name" SelectedValuePath="Id"/>
+      <Button x:Name="AsrVerify" Grid.Column="1" Click="VerifyAsrClick" Content="重新校验" Margin="8,0"
+        Visibility="Collapsed" ToolTip="重新检查本地模型的 SHA-256，不联网"/>
+      <Button x:Name="AsrDownload" Grid.Column="2" Click="DownloadAsrClick" Content="下载模型"
+        Foreground="{StaticResource Accent}" Background="#EAE8FF" Visibility="Collapsed"/>
+     </Grid>
+     <ProgressBar x:Name="AsrProgress" Minimum="0" Maximum="1" Height="5" Margin="0,8,0,0"
+       Foreground="{StaticResource Accent}" Background="{StaticResource Tile}" BorderThickness="0"
+       Visibility="Collapsed" AutomationProperties.Name="离线模型下载进度"/>
+     <TextBlock x:Name="AsrCacheStatus" Style="{StaticResource Note}" Margin="0,4,0,0"
+       AutomationProperties.LiveSetting="Polite"/>
+     <TextBlock x:Name="AsrRuntimeStatus" Style="{StaticResource Note}" Margin="0,2,0,0" Foreground="#874717"
+       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+     <Grid Margin="0,6,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+      <CheckBox x:Name="Spoken" Content="本机语音播报"/>
+      <TextBlock Grid.Column="1" Text="应声词" Style="{StaticResource Note}" Margin="0,0,12,0"/>
+      <TextBox Grid.Column="2" x:Name="Ack" MaxLength="12" AutomationProperties.Name="应声词"/>
+     </Grid>
+     <Separator Margin="0,10" Background="#E3E4EF"/>
+     <TextBlock Text="在线模型" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,4"/>
+     <TextBlock x:Name="KeyStatus" Style="{StaticResource Note}" Text="未保存密钥。无需密钥即可使用本地固定指令。"/>
+     <Grid Margin="0,8,0,11">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <PasswordBox x:Name="ApiKey" AutomationProperties.Name="OpenRouter 密钥" Padding="10,7" MaxLength="4096" VerticalContentAlignment="Center" BorderBrush="#DCDDEA" PasswordChar="●"/>
+      <Button Grid.Column="1" Content="测试连接" x:Name="TestKey" Click="TestKeyClick" Margin="8,0"/>
+      <Button Grid.Column="2" Content="清除密钥" Click="ClearKeyClick"/>
+     </Grid>
+     <UniformGrid Columns="2">
+      <StackPanel Margin="0,0,6,0"><TextBlock Text="快速决策模型" Style="{StaticResource Note}" Margin="0,0,0,4"/><TextBox x:Name="Fast" MaxLength="128"/></StackPanel>
+      <StackPanel Margin="6,0,0,0"><TextBlock Text="复杂任务模型" Style="{StaticResource Note}" Margin="0,0,0,4"/><TextBox x:Name="Slow" MaxLength="128"/></StackPanel>
+     </UniformGrid>
+     <CheckBox x:Name="Online" Margin="0,6,0,0" Content="允许将指令、相关记忆、前台控件文字及必要的窗口截图发给 OpenRouter"/>
+    </StackPanel>
+   </ScrollViewer>
+   <DockPanel Grid.Row="1" Margin="0,10,0,0">
+    <Button DockPanel.Dock="Right" x:Name="SaveSettings" Content="保存设置" Click="SaveClick" Style="{StaticResource Primary}" Padding="21,6"/>
+    <Button DockPanel.Dock="Left" Content="打开记忆文档" Click="MemoryClick"/>
+    <TextBlock x:Name="SaveStatus" Style="{StaticResource Note}" Margin="12,0" Text="密钥由 Windows DPAPI 加密，仅供当前用户使用。"/>
+   </DockPanel>
+  </Grid>
   <StackPanel Grid.Row="1" x:Name="UsagePane" Visibility="Collapsed" Margin="0,24,0,10">
    <TextBlock Text="用量统计" FontSize="23" FontWeight="SemiBold"/>
    <TextBlock Text="按本地日期汇总，仅保存次数、时长、Token 和模型返回的费用。" Style="{StaticResource Note}" Margin="0,7,0,22"/>

@@ -80,7 +80,7 @@ internal static class DesktopSmoke
         Assert.True(fixture.HasExited, "The test window did not close.");
     }
 
-    private static void Until(Func<bool> ready, string step)
+    internal static void Until(Func<bool> ready, string step)
     {
         var frame = new DispatcherFrame();
         var watch = Stopwatch.StartNew();

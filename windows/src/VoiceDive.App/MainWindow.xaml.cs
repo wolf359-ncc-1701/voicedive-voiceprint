@@ -89,7 +89,7 @@ public partial class MainWindow : Window, IDisposable
             button.Foreground = (Brush)FindResource(current ? "Accent" : "Quiet");
             button.FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal;
         }
-        if (pane != SettingsPane) { CancelProbe(); ApiKey.Clear(); }
+        if (pane != SettingsPane) { CancelProbe(); ApiKey.Clear(); CancelAsrCheck(); }
         if (pane == SettingsPane) LoadSettings();
         if (pane == UsagePane) RenderUsage();
     }
@@ -148,6 +148,7 @@ public partial class MainWindow : Window, IDisposable
     private void OnKey(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Escape) return;
+        if (AsrPicker.IsDropDownOpen) return;
         e.Handled = true;
         CancelProbe();
         controller.Stop();
@@ -161,16 +162,19 @@ public partial class MainWindow : Window, IDisposable
         controller.Stop();
         ApiKey.Clear();
         CancelProbe();
+        CancelAsrCheck();
         Hide();
     }
 
     private void LoadSettings()
     {
         var prefs = controller.Settings;
+        if (probe == null) SaveStatus.Text = "密钥由 Windows DPAPI 加密，仅供当前用户使用。";
         Fast.Text = prefs.Fast;
         Slow.Text = prefs.Slow;
         Online.IsChecked = prefs.Online;
         UseMic.IsChecked = prefs.Microphone;
+        LoadAsrSettings(prefs.AsrModelId);
         Spoken.IsChecked = prefs.Spoken;
         try { Ack.Text = Notebook.Load(controller.MemoryPath).Ack ?? "好"; }
         catch { Ack.Text = ""; }
@@ -189,7 +193,8 @@ public partial class MainWindow : Window, IDisposable
             var prefs = new Preferences
             {
                 Fast = Fast.Text.Trim(), Slow = Slow.Text.Trim(), Online = Online.IsChecked == true,
-                Microphone = UseMic.IsChecked == true, Spoken = Spoken.IsChecked == true
+                Microphone = UseMic.IsChecked == true, Spoken = Spoken.IsChecked == true,
+                AsrModelId = SelectedAsr?.Id ?? ""
             };
             if (!Preferences.ValidModel(prefs.Fast) || !Preferences.ValidModel(prefs.Slow) ||
                 CommandPlanner.Sensitive(prefs.Fast) || CommandPlanner.Sensitive(prefs.Slow))
@@ -207,6 +212,7 @@ public partial class MainWindow : Window, IDisposable
             if (key.Length != 0) controller.Vault.Save(key);
             if (changed) book.Save(controller.MemoryPath);
             prefs.Save(profile);
+            if (controller.Settings.AsrModelId != prefs.AsrModelId) AsrStatus("");
             controller.Configure(prefs);
             ShowKeyStatus();
             RefreshMode();
@@ -296,6 +302,8 @@ public partial class MainWindow : Window, IDisposable
         if (disposed) return;
         disposed = true;
         CancelProbe();
+        asrWork?.Cancel();
+        asrWork = null;
         controller.Dispose();
         hud.Dismiss();
     }
