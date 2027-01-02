@@ -174,4 +174,15 @@ public sealed class MediaTests
         }
         finally { directory.Delete(true); }
     }
+
+    [Fact] public void ClearOnMissingDirectoryDoesNotThrow()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "voicedive-missing-" + Guid.NewGuid().ToString("N"));
+        Assert.False(Directory.Exists(missing));
+        var vault = new KeyVault(missing);
+        Assert.False(vault.Exists);
+        Assert.Null(vault.Load());
+        vault.Clear();
+        Assert.False(Directory.Exists(missing));
+    }
 }

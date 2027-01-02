@@ -135,4 +135,50 @@ public sealed class PlannerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             planner.PlanAsync("复制", new(), Front, null, new CancellationToken(true)));
     }
+
+    private sealed class LookAndStreamRoute : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            Bodies.Add(body);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/decisions", StringComparison.Ordinal))
+            {
+                const string json = "{\"answers\":{\"next\":{\"choice\":\"look\",\"confidence\":0.92},\"risky\":{\"noul\":0},\"finished\":{\"noul\":1},\"single\":{\"noul\":1}}}";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }
+            const string stream = "data: {\"choices\":[{\"delta\":{\"content\":\"SAY Saw the icon\\nDONE\"}}]}\n\ndata: [DONE]\n\n";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(stream, Encoding.UTF8, "text/event-stream") };
+        }
+    }
+
+    [Fact]
+    public async Task VisualFallbackCapturesPictureOnlyWhenNeededAndOnline()
+    {
+        var route = new LookAndStreamRoute();
+        var other = new LookAndStreamRoute();
+        using var brain = new Brain("fixture", systemHandler: route, directHandler: other);
+        int captures = 0;
+        Task<byte[]?> FakeCapture(CancellationToken _) { captures++; return Task.FromResult<byte[]?>([0xFF, 0xD8, 0xFF, 0xD9]); }
+
+        // Protected window never triggers capture.
+        var blocked = await planner.PlanAsync("What is on screen?", new(), Front with { FocusSecure = true }, () => brain, default, FakeCapture);
+        Assert.Equal(0, captures);
+        Assert.Null(blocked.Action);
+
+        // Question with UIA items does not capture pixels.
+        var withItems = Front with { Items = [new("按钮", "OK", new(0, 0, 20, 20))] };
+        await planner.PlanAsync("What is on screen?", new(), withItems, () => brain, default, FakeCapture);
+        Assert.Equal(0, captures);
+
+        // Question with empty UIA items captures JPEG and attaches it to slow brain.
+        await planner.PlanAsync("What is on screen?", new(), Front, () => brain, default, FakeCapture);
+        Assert.Equal(1, captures);
+        Assert.Contains(route.Bodies.Concat(other.Bodies), b => b.Contains("data:image/jpeg;base64,", StringComparison.Ordinal));
+
+        // Fast-brain "look" decision triggers capture for slow brain.
+        await planner.PlanAsync("点那个无文字的蓝色图标", new(), withItems, () => brain, default, FakeCapture);
+        Assert.Equal(2, captures);
+    }
 }

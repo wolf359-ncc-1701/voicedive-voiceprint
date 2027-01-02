@@ -18,7 +18,7 @@ Windows x64 桌面预览版。需要 .NET 8 Desktop Runtime，开发需要 .NET 
 - `%APPDATA%\VoiceDive` 下的 `记忆.md` 可手动编辑，`settings.json` 存偏好，`usage.json` 存按日汇总的用量。`openrouter.dpapi` 使用当前 Windows 用户的 DPAPI 加密。密钥框不会回填，留空保存沿用旧值。「测试连接」会向 OpenRouter 验证密钥。
 - 开启在线模型后，本地未命中时可将指令、记忆条目、当前窗口标题及筛选后的控件标签发给 OpenRouter。请勿在敏感界面使用或把机密写入记忆。系统代理和直连均可用作网络路径。费用只统计响应中包含的 usage，不能替代服务商账单。
 - 模型动作、输入、打开网址和敏感动作均需在浮窗核对，20 秒无响应自动取消。密码框、敏感进程、不可验证的窗口或更高完整性目标一律停止。UIA 操作前重新校验窗口、焦点和控件。无法验证时不会尝试绕过限制。已发出的操作无法通过「停止」撤回。
-- M1 仅使用 UI Automation 读取可访问标签。未启用截屏、OCR、蓝色光圈、sherpa-onnx 或 CAM++。`IWindowVision`、`ISpeechRecognizer` 和 `IVoiceprintVerifier` 为后续阶段保留。模型批量动作不会自动连跑。
+- M2.1 已接入单窗口内存截图（长边 ≤ 2560、JPEG 0.7，前后双次安全校验）、本机 `Windows.Media.Ocr` 兜底（绝不合成 UIA `RuntimeId`）与点击穿透的渐变蓝光圈（`WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`）。`sherpa-onnx` 与 `CAM++` 声纹仍在 M2.2/M2.3 接入。模型批量动作不会自动连跑。
 
 ## 开发与验证
 

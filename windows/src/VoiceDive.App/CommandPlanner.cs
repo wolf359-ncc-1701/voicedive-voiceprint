@@ -21,7 +21,7 @@ internal sealed class CommandPlanner(AppIndex apps)
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(150));
 
     public async Task<Proposal> PlanAsync(string input, Notebook book, ScreenState state, Func<Brain?>? connect,
-        CancellationToken ct)
+        CancellationToken ct, Func<CancellationToken, Task<byte[]?>>? capturePicture = null)
     {
         ct.ThrowIfCancellationRequested();
         string raw = input.Trim();
@@ -68,6 +68,7 @@ internal sealed class CommandPlanner(AppIndex apps)
             Items = Candidates.WithoutLabels(state.Items).Where(i => !Sensitive(i.Name)).ToArray()
         };
         var facts = book.Facts.Where(f => !Sensitive(f) && f.Length <= 200).Take(32).ToArray();
+        bool needPicture = false;
         if (intent == SurfaceKind.Action)
         {
             var request = new DecisionRequest(goal, visible, Candidates.Build(goal, visible),
@@ -77,14 +78,21 @@ internal sealed class CommandPlanner(AppIndex apps)
             if (decision is { Finished: < .5 }) return new("这句话可能还没说完，请补充。");
             if (decision is { Choice: DecisionChoice.Act, Action: { } selected, Confidence: >= .7 })
                 return new(selected.Summary, selected, Review: true, Risk: decision.Risky);
+            needPicture = decision is { Choice: DecisionChoice.Look };
+        }
+        else if (intent == SurfaceKind.Answer && visible.Items.Count == 0)
+        {
+            needPicture = true;
         }
 
+        byte[]? picture = needPicture && capturePicture != null ? await capturePicture(ct) : null;
+        ct.ThrowIfCancellationRequested();
         var script = new Script();
         var lines = new List<ScriptLine>();
         var user = BrainPrompt.User(goal, visible, known: facts,
             words: book.Words.Select(w => w.Means).Where(w => !Sensitive(w)).Take(32));
         var system = BrainPrompt.System(book.Ack is { } ack && !Sensitive(ack) ? ack : "好");
-        await foreach (var chunk in brain.StreamAsync(system, user, ct: ct)) lines.AddRange(script.Feed(chunk));
+        await foreach (var chunk in brain.StreamAsync(system, user, picture: picture, ct: ct)) lines.AddRange(script.Feed(chunk));
         ct.ThrowIfCancellationRequested();
         lines.AddRange(script.Finish());
         return Interpret(lines, goal, visible, intent);

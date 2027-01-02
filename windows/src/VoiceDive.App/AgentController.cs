@@ -49,7 +49,7 @@ internal sealed class AgentController : IDisposable
         this.window = window;
         this.hud = hud;
         this.verifier = verifier ?? new NoVoiceprint();
-        this.vision = vision ?? new NoWindowVision();
+        this.vision = vision ?? new WindowsVision(restrictedProcessId, window.Dispatcher);
         desktop = new(apps, restrictedProcessId);
         planner = new(apps);
         spoken = Settings.Spoken;
@@ -254,7 +254,10 @@ internal sealed class AgentController : IDisposable
                 state = state with { Items = labels.Where(i => i.Source == ItemSource.Text && !i.Secure &&
                     i.RuntimeId == null).Take(60).ToArray() };
             }
-            var plan = await planner.PlanAsync(typed, book, state, dry ? null : OnlineClient, ct);
+            Func<CancellationToken, Task<byte[]?>>? capturePicture = !dry && pinned != null
+                ? token => vision.CaptureJpegAsync(pinned, token)
+                : null;
+            var plan = await planner.PlanAsync(typed, book, state, dry ? null : OnlineClient, ct, capturePicture);
             ct.ThrowIfCancellationRequested();
             if (dry)
             {

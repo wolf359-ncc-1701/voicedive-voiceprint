@@ -56,6 +56,17 @@ internal static class WindowSecurity
         }
     }
 
+    public static ScreenRect? ExtendedBounds(nint hwnd)
+    {
+        if (hwnd == 0) return null;
+        if (DwmGetWindowAttribute(hwnd, 9, out RECT dwm, Marshal.SizeOf<RECT>()) == 0 &&
+            dwm.Right > dwm.Left && dwm.Bottom > dwm.Top)
+            return new ScreenRect(dwm.Left, dwm.Top, dwm.Right - dwm.Left, dwm.Bottom - dwm.Top);
+        if (GetWindowRect(hwnd, out var rect) && rect.Right > rect.Left && rect.Bottom > rect.Top)
+            return new ScreenRect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
+        return null;
+    }
+
     public static bool IsOwnedBy(nint hwnd, int pid) =>
         GetWindowThreadProcessId(hwnd, out var current) != 0 && current == pid;
 
@@ -110,6 +121,7 @@ internal static class WindowSecurity
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out RECT rect, int size);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out RECT rect);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint hwnd, int show);

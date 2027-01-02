@@ -34,5 +34,8 @@ public sealed class KeyVault
         try { return Encoding.UTF8.GetString(bytes); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
-    public void Clear() => File.Delete(file);
+    public void Clear()
+    {
+        if (File.Exists(file)) File.Delete(file);
+    }
 }

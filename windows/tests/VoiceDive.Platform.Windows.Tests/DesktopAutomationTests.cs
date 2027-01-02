@@ -152,6 +152,20 @@ public sealed class DesktopAutomationTests
             Assert.False((await otherOwner.ExecuteAsync(ready, DiveAction.Type("forbidden"))).Success);
             var denied = await desktop.ExecuteAsync(ready, DiveAction.OpenUrl("file:///C:/forbidden"));
             Assert.False(denied.Success);
+
+            var vision = new WindowsVision(restrictedProcessId: fixture.Id);
+            var jpeg = await vision.CaptureJpegAsync(ready, default);
+            Assert.NotNull(jpeg);
+            Assert.True(jpeg!.Length > 100 && jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+            var ocrLabels = await vision.ReadLabelsAsync(ready, default);
+            Assert.All(ocrLabels, i =>
+            {
+                Assert.Equal(ItemSource.Text, i.Source);
+                Assert.Null(i.RuntimeId);
+                Assert.False(i.Secure);
+            });
+            if (WindowsVision.SelectOcrEngine() is not null) Assert.NotEmpty(ocrLabels);
+
             var focus = await Click("Focus protected field");
             Assert.True(focus.Success, focus.Message);
             await Eventually(() => Element("secret").Current.HasKeyboardFocus, "Fixture did not focus PasswordBox.");
@@ -164,6 +178,8 @@ public sealed class DesktopAutomationTests
             Assert.True(secure.FocusSecure);
             Assert.Empty(secure.State.Items);
             Assert.Empty(secure.State.Windows);
+            Assert.Null(await vision.CaptureJpegAsync(secure, default));
+            Assert.Empty(await vision.ReadLabelsAsync(secure, default));
             var blocked = await desktop.ExecuteAsync(secure, DiveAction.Key(new KeyCombo("return")), userSaidIt: true, confirmed: true);
             Assert.False(blocked.Success);
             Assert.False(blocked.NeedsConfirmation);
