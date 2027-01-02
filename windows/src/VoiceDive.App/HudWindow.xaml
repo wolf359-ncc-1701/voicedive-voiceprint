@@ -1,0 +1,24 @@
+<Window x:Class="VoiceDive.App.HudWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="VoiceDive HUD" ShowActivated="False" ShowInTaskbar="False"
+ WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True" ResizeMode="NoResize"
+ Width="492" SizeToContent="Height" FontFamily="Segoe UI, Microsoft YaHei UI" UseLayoutRounding="True">
+ <Border Background="#F51B1B34" CornerRadius="18" Padding="16,13" BorderBrush="#5B5583" BorderThickness="1" Margin="4">
+  <Grid>
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+   <DockPanel>
+    <Image Source="Assets/VoiceDive.ico" Width="28" Height="28" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+    <Button DockPanel.Dock="Right" Content="停止" Background="#37374F" Foreground="White" Padding="9,3" MinHeight="27" Click="StopClick"/>
+    <Button DockPanel.Dock="Right" Content="键入" Background="#37374F" Foreground="White" Padding="9,3" MinHeight="27" Margin="0,0,7,0" Click="TypeClick"/>
+    <TextBlock x:Name="State" Text="VoiceDive" Foreground="#A4F5DF" FontWeight="SemiBold" FontSize="13"/>
+    <TextBlock x:Name="Stats" Foreground="#C4C4DA" FontFamily="Consolas" FontSize="11" Margin="9,1,0,0"/>
+   </DockPanel>
+   <ScrollViewer x:Name="Details" Grid.Row="1" Margin="0,9,0,0" MaxHeight="210" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <TextBlock x:Name="Line" FontSize="15" Foreground="White" Text="等你说话…" LineHeight="21"/>
+   </ScrollViewer>
+   <StackPanel x:Name="Confirmation" Orientation="Horizontal" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Right" Margin="0,10,0,0">
+    <Button Content="取消" Background="#37374F" Foreground="White" Click="CancelClick" Margin="0,0,7,0"/>
+    <Button Content="确认本次操作" Click="YesClick" Background="#B6F5DF" Foreground="#191933"/>
+   </StackPanel>
+  </Grid>
+ </Border>
+</Window>

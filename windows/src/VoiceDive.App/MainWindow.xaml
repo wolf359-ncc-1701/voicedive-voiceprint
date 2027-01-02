@@ -1,0 +1,120 @@
+<Window x:Class="VoiceDive.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="VoiceDive" Icon="Assets/VoiceDive.ico"
+ Width="706" Height="634" MinWidth="636" MinHeight="530" WindowStartupLocation="CenterScreen"
+ FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}" Background="#FAFBFE"
+ TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" PreviewKeyDown="OnKey">
+ <Grid Margin="28,19,28,18">
+  <Grid.RowDefinitions><RowDefinition Height="43"/><RowDefinition Height="*"/><RowDefinition Height="33"/></Grid.RowDefinitions>
+  <DockPanel>
+   <Image Source="Assets/VoiceDive.ico" Width="33" Height="33" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+   <TextBlock Text="VoiceDive" FontSize="22" FontWeight="SemiBold" Margin="0,0,12,0"/>
+   <Border DockPanel.Dock="Right" Background="#EEEDF7" CornerRadius="12" Padding="3" VerticalAlignment="Center">
+    <StackPanel Orientation="Horizontal">
+     <Button x:Name="HomeTab" Content="指令" Click="HomeClick" MinHeight="29" Padding="17,4"/>
+     <Button x:Name="SettingsTab" Content="设置" Click="SettingsClick" MinHeight="29" Padding="17,4"/>
+     <Button x:Name="UsageTab" Content="用量" Click="UsageClick" MinHeight="29" Padding="17,4"/>
+    </StackPanel>
+   </Border>
+   <TextBlock Text="WINDOWS" FontFamily="Consolas" FontSize="11" Foreground="#7C8098" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,5,0,0"/>
+  </DockPanel>
+  <Grid Grid.Row="1" x:Name="HomePane" Margin="0,17,0,10">
+   <Grid.RowDefinitions><RowDefinition Height="147"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+   <Border CornerRadius="18" ClipToBounds="True">
+    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,.75"><GradientStop Color="#191933"/><GradientStop Color="#2D245B" Offset=".7"/><GradientStop Color="#45379B" Offset="1"/></LinearGradientBrush></Border.Background>
+    <Grid Margin="22,18">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="200"/></Grid.ColumnDefinitions>
+     <StackPanel VerticalAlignment="Center">
+      <StackPanel Orientation="Horizontal">
+       <Ellipse x:Name="StatusLight" Fill="#ABF9DA" Height="8" Width="8" Margin="0,0,8,0"/>
+       <TextBlock x:Name="EngineState" Text="本地模式" Foreground="#C3C3E4" FontSize="12"/>
+      </StackPanel>
+      <TextBlock x:Name="HeroTitle" Text="想做点什么？" FontSize="26" FontWeight="SemiBold" Foreground="White" Margin="0,9,0,10"/>
+      <StackPanel Orientation="Horizontal">
+       <Border Background="#36FFFFFF" CornerRadius="5" Padding="8,3"><TextBlock Text="Q" Foreground="White" FontWeight="SemiBold" FontSize="12"/></Border>
+       <TextBlock Text=" + " Foreground="#CAC6ED" Margin="3,0"/>
+       <Border Background="#36FFFFFF" CornerRadius="5" Padding="9,3"><TextBlock Text="空格" Foreground="White" FontSize="12"/></Border>
+       <TextBlock x:Name="ShortcutHint" Text="在目标窗口唤起" Foreground="#DBD7F6" FontSize="12" Margin="11,0,0,0"/>
+      </StackPanel>
+     </StackPanel>
+     <Grid Grid.Column="1">
+      <Ellipse Width="152" Height="97" Stroke="#22C5BFFF" StrokeThickness="1" RenderTransformOrigin=".5,.5"><Ellipse.RenderTransform><RotateTransform Angle="-22"/></Ellipse.RenderTransform></Ellipse>
+      <Ellipse Width="180" Height="75" Stroke="#28CCCAFF" StrokeThickness="1" RenderTransformOrigin=".5,.5"><Ellipse.RenderTransform><RotateTransform Angle="12"/></Ellipse.RenderTransform></Ellipse>
+      <StackPanel x:Name="Wave" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Grid>
+    </Grid>
+   </Border>
+   <StackPanel Grid.Row="1" Margin="0,18,0,0">
+    <DockPanel Margin="0,0,0,9">
+     <CheckBox x:Name="DryRun" DockPanel.Dock="Right" IsChecked="True" Content="仅演练" ToolTip="只显示将执行的动作，不操作窗口" Click="OptionsChanged"/>
+     <TextBlock Text="文字指令" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock x:Name="TargetName" Text="未选择目标" Style="{StaticResource Note}" Margin="12,0,0,0" MaxWidth="270" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <TextBox x:Name="Prompt" Height="46" FontSize="15" Padding="13,6" Background="White" MaxLength="2048" KeyDown="PromptKey" AutomationProperties.Name="文字指令"/>
+     <TextBlock Text="输入指令，按 Enter 运行" Margin="15,0,0,0" IsHitTestVisible="False" Foreground="#888CA1">
+      <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+       <Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Prompt}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+      </Style></TextBlock.Style>
+     </TextBlock>
+     <Button Grid.Column="1" x:Name="RunButton" Style="{StaticResource Primary}" Content="运行   ↵" Click="RunClick" Width="100" Margin="10,0,0,0" FontSize="14"/>
+    </Grid>
+    <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+     <Button Click="Example" Content="新建标签页" Padding="11,4" MinHeight="29"/>
+     <Button Click="Example" Content="往下翻一页" Padding="11,4" MinHeight="29" Margin="7,0"/>
+     <Button Click="Example" Content="切换到深色模式" Padding="11,4" MinHeight="29"/>
+    </StackPanel>
+   </StackPanel>
+   <Border Grid.Row="2" Background="#F0F1F8" CornerRadius="12" Padding="14,10" Margin="0,15,0,0">
+    <Grid>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+     <DockPanel><TextBlock x:Name="Metrics" DockPanel.Dock="Right" Text="0 ms  ·  0 tokens" Foreground="#686B86" FontSize="12" FontFamily="Consolas"/>
+      <TextBlock x:Name="ResultTitle" Text="演练模式" FontWeight="SemiBold" Foreground="{StaticResource Accent}" FontSize="12"/></DockPanel>
+     <ScrollViewer Grid.Row="1" Margin="0,5,0,0" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="Result" LineHeight="21" Text="先选一条示例试试。演练只显示动作，不会控制桌面。"/></ScrollViewer>
+    </Grid>
+   </Border>
+  </Grid>
+  <ScrollViewer x:Name="SettingsPane" Grid.Row="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="0,14,0,10">
+   <StackPanel Margin="0,0,12,0">
+    <TextBlock Text="模型连接" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,6"/>
+    <TextBlock x:Name="KeyStatus" Style="{StaticResource Note}" Text="未保存密钥。无需密钥即可使用本地固定指令。"/>
+    <Grid Margin="0,8,0,11">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <PasswordBox x:Name="ApiKey" AutomationProperties.Name="OpenRouter 密钥" Padding="10,7" MaxLength="4096" VerticalContentAlignment="Center" BorderBrush="#DCDDEA" PasswordChar="●"/>
+     <Button Grid.Column="1" Content="测试连接" x:Name="TestKey" Click="TestKeyClick" Margin="8,0"/>
+     <Button Grid.Column="2" Content="清除密钥" Click="ClearKeyClick"/>
+    </Grid>
+    <UniformGrid Columns="2">
+     <StackPanel Margin="0,0,6,0"><TextBlock Text="快速决策模型" Style="{StaticResource Note}" Margin="0,0,0,4"/><TextBox x:Name="Fast" MaxLength="128"/></StackPanel>
+     <StackPanel Margin="6,0,0,0"><TextBlock Text="复杂任务模型" Style="{StaticResource Note}" Margin="0,0,0,4"/><TextBox x:Name="Slow" MaxLength="128"/></StackPanel>
+    </UniformGrid>
+    <CheckBox x:Name="Online" Margin="0,8,0,0" Content="允许将指令、相关记忆与前台控件文字发给 OpenRouter"/>
+    <Separator Margin="0,10" Background="#E3E4EF"/>
+    <TextBlock Text="语音与记忆" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,6"/>
+    <CheckBox x:Name="UseMic" Content="快捷键启动 Windows 本机语音识别"/>
+    <TextBlock Style="{StaticResource Note}" Text="仅在会话中采集。未安装可用语音包时转到文字输入。此版未启用声纹过滤。"/>
+    <Grid Margin="0,8,0,0">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+     <CheckBox x:Name="Spoken" Content="本机语音播报"/>
+     <TextBlock Grid.Column="1" Text="应声词" Style="{StaticResource Note}" Margin="0,0,12,0"/>
+     <TextBox Grid.Column="2" x:Name="Ack" MaxLength="12"/>
+    </Grid>
+    <DockPanel Margin="0,14,0,5">
+     <Button DockPanel.Dock="Right" Content="保存设置" Click="SaveClick" Style="{StaticResource Primary}" Padding="21,6"/>
+     <Button Content="打开记忆文档" Click="MemoryClick" HorizontalAlignment="Left"/>
+    </DockPanel>
+    <TextBlock x:Name="SaveStatus" Style="{StaticResource Note}" Text="密钥由 Windows DPAPI 加密，仅供当前用户使用。"/>
+   </StackPanel>
+  </ScrollViewer>
+  <StackPanel Grid.Row="1" x:Name="UsagePane" Visibility="Collapsed" Margin="0,24,0,10">
+   <TextBlock Text="用量统计" FontSize="23" FontWeight="SemiBold"/>
+   <TextBlock Text="按本地日期汇总，仅保存次数、时长、Token 和模型返回的费用。" Style="{StaticResource Note}" Margin="0,7,0,22"/>
+   <StackPanel x:Name="UsageRows"/>
+  </StackPanel>
+  <DockPanel Grid.Row="2">
+   <Button x:Name="QuitButton" DockPanel.Dock="Right" Style="{StaticResource Plain}" Content="退出" Click="QuitClick" ToolTip="退出 VoiceDive，释放麦克风和快捷键"/>
+   <Button DockPanel.Dock="Right" x:Name="SessionButton" Click="SessionClick" Content="开始会话" Padding="14,4" MinHeight="29"/>
+   <TextBlock x:Name="Footer" Text="按 Esc 取消当前指令，关闭窗口后仍可从托盘打开" Style="{StaticResource Note}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+  </DockPanel>
+ </Grid>
+</Window>
