@@ -29,6 +29,9 @@ public partial class MainWindow : Window, IDisposable
         InitializeComponent();
         hud = new HudWindow();
         controller = new(this, hud, profile, restrictedProcessId: restrictedProcessId);
+        VoiceThreshold.ValueChanged += VoiceThresholdChanged;
+        IsVisibleChanged += (_, _) => { if (!IsVisible) CancelVoiceWizard(); };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) CancelVoiceWizard(); };
         double[] heights = [7, 13, 21, 13, 29, 48, 31, 16, 28, 55, 82, 59, 39, 67, 45, 22, 33, 48, 28, 17, 31, 20, 12, 7];
         for (int i = 0; i < heights.Length; i++)
         {
@@ -89,8 +92,15 @@ public partial class MainWindow : Window, IDisposable
             button.Foreground = (Brush)FindResource(current ? "Accent" : "Quiet");
             button.FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal;
         }
-        if (pane != SettingsPane) { CancelProbe(); ApiKey.Clear(); CancelAsrCheck(); }
-        if (pane == SettingsPane) LoadSettings();
+        if (pane != SettingsPane)
+        {
+            CancelProbe();
+            ApiKey.Clear();
+            CancelAsrCheck();
+            CancelVoiceWizard();
+            CancelVoiceCheck();
+        }
+        if (pane == SettingsPane && !EnrollingVoiceprint) LoadSettings();
         if (pane == UsagePane) RenderUsage();
     }
 
@@ -148,6 +158,12 @@ public partial class MainWindow : Window, IDisposable
     private void OnKey(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Escape) return;
+        if (EnrollingVoiceprint)
+        {
+            e.Handled = true;
+            CancelVoiceWizard();
+            return;
+        }
         if (AsrPicker.IsDropDownOpen) return;
         e.Handled = true;
         CancelProbe();
@@ -163,6 +179,8 @@ public partial class MainWindow : Window, IDisposable
         ApiKey.Clear();
         CancelProbe();
         CancelAsrCheck();
+        CancelVoiceWizard();
+        CancelVoiceCheck();
         Hide();
     }
 
@@ -175,6 +193,7 @@ public partial class MainWindow : Window, IDisposable
         Online.IsChecked = prefs.Online;
         UseMic.IsChecked = prefs.Microphone;
         LoadAsrSettings(prefs.AsrModelId);
+        LoadVoiceSettings();
         Spoken.IsChecked = prefs.Spoken;
         try { Ack.Text = Notebook.Load(controller.MemoryPath).Ack ?? "好"; }
         catch { Ack.Text = ""; }
@@ -190,7 +209,7 @@ public partial class MainWindow : Window, IDisposable
         CancelProbe();
         try
         {
-            var prefs = new Preferences
+            var prefs = controller.Settings with
             {
                 Fast = Fast.Text.Trim(), Slow = Slow.Text.Trim(), Online = Online.IsChecked == true,
                 Microphone = UseMic.IsChecked == true, Spoken = Spoken.IsChecked == true,
@@ -302,6 +321,8 @@ public partial class MainWindow : Window, IDisposable
         if (disposed) return;
         disposed = true;
         CancelProbe();
+        voiceEnrollment?.Cancel();
+        voiceModelWork?.Cancel();
         asrWork?.Cancel();
         asrWork = null;
         controller.Dispose();

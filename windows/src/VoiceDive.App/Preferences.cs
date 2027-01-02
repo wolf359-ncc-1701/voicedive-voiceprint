@@ -11,6 +11,8 @@ internal sealed record Preferences
     public bool Online { get; init; }
     public bool Microphone { get; init; }
     public string AsrModelId { get; init; } = "";
+    public bool VoiceprintEnabled { get; init; }
+    public float VoiceprintThreshold { get; init; } = .55f;
     public bool Spoken { get; init; }
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VoiceDive");
     public static Preferences Load(string directory)
@@ -19,7 +21,12 @@ internal sealed record Preferences
         {
             var prefs = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Path.Combine(directory, "settings.json")));
             if (prefs != null && ValidModel(prefs.Fast) && ValidModel(prefs.Slow))
-                return prefs with { AsrModelId = prefs.AsrModelId ?? "" };
+                return prefs with
+                {
+                    AsrModelId = prefs.AsrModelId ?? "",
+                    VoiceprintThreshold = float.IsFinite(prefs.VoiceprintThreshold)
+                        ? Math.Clamp(prefs.VoiceprintThreshold, .30f, .80f) : .55f
+                };
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
         return new();

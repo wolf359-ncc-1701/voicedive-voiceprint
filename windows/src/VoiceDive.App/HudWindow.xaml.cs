@@ -34,6 +34,12 @@ public partial class HudWindow : Window
         if (!linger) hide.Start();
     }
     public void UpdateStats(string text) { if (decision == null) Stats.Text = text; }
+    internal void SetSpeakerNote(string note)
+    {
+        SpeakerNote.Text = note;
+        SpeakerNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (IsVisible) Reposition();
+    }
     private void Reposition()
     {
         UpdateLayout();

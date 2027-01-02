@@ -4,5 +4,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TinyPinyin.Net" Version="1.0.2" />
+    <None Include="../../licenses/TinyPinyin.Net-MIT.txt;../../licenses/TinyPinyin-Apache-2.0.txt"
+          Link="licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../docs/Pinyin-license.md" Link="docs/Pinyin-license.md"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

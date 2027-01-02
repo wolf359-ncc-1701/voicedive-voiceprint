@@ -34,7 +34,9 @@ internal sealed class AgentController : IDisposable
     private readonly ChordHook hook = new();
 
     internal KeyVault Vault { get; }
+    internal CamPlusVoiceprint Voiceprint { get; }
     internal Preferences Settings { get; private set; }
+    private readonly string profileDirectory;
     private readonly string usagePath;
     internal string MemoryPath { get; }
     internal bool Busy => current != null;
@@ -43,13 +45,16 @@ internal sealed class AgentController : IDisposable
     public AgentController(MainWindow window, HudWindow hud, string profile, IVoiceprintVerifier? verifier = null,
         IWindowVision? vision = null, int? restrictedProcessId = null)
     {
+        profileDirectory = profile;
         Settings = Preferences.Load(profile);
         Vault = new KeyVault(profile);
         usagePath = Path.Combine(profile, "usage.json");
         MemoryPath = Path.Combine(profile, "记忆.md");
         this.window = window;
         this.hud = hud;
-        this.verifier = verifier ?? new NoVoiceprint();
+        Voiceprint = new CamPlusVoiceprint(profile);
+        Voiceprint.Configure(Settings.VoiceprintEnabled, Settings.VoiceprintThreshold);
+        this.verifier = verifier ?? Voiceprint;
         this.vision = vision ?? new WindowsVision(restrictedProcessId, window.Dispatcher);
         desktop = new(apps, restrictedProcessId);
         planner = new(apps);
@@ -94,8 +99,21 @@ internal sealed class AgentController : IDisposable
         brain?.Dispose();
         brain = null;
         Settings = settings;
+        Voiceprint.Configure(settings.VoiceprintEnabled, settings.VoiceprintThreshold);
         spoken = settings.Spoken;
         if (spoken) _ = Task.Run(speaker.Warm);
+    }
+
+    internal void ConfigureVoiceprint(bool enabled, float threshold)
+    {
+        var next = Settings with
+        {
+            VoiceprintEnabled = enabled && Voiceprint.Enrolled,
+            VoiceprintThreshold = CamPlusVoiceprint.ClampThreshold(threshold)
+        };
+        next.Save(profileDirectory);
+        Settings = next;
+        Voiceprint.Configure(next.VoiceprintEnabled, next.VoiceprintThreshold);
     }
 
     private Brain? OnlineClient()
@@ -134,6 +152,7 @@ internal sealed class AgentController : IDisposable
 
     public void Submit(string command)
     {
+        if (window.EnrollingVoiceprint) return;
         if (Busy) { Stop(); return; }
         if (string.IsNullOrWhiteSpace(command)) { window.Note("请输入指令。"); return; }
         text.Submit(command);
@@ -141,9 +160,11 @@ internal sealed class AgentController : IDisposable
 
     public void Toggle()
     {
+        if (window.EnrollingVoiceprint) return;
         if (Busy || target != null) { Stop(); return; }
         if (window.IsActive && !window.Dry)
         {
+            hud.SetSpeakerNote("");
             window.Note("请切到要操作的窗口，再按 Q + 空格。");
             window.Hide();
             hud.Present("选择目标", "在目标窗口按 Q + 空格。", "");
@@ -177,7 +198,8 @@ internal sealed class AgentController : IDisposable
 
     private async Task RunAsync(string? typed)
     {
-        if (disposed || Busy) return;
+        if (disposed || Busy || window.EnrollingVoiceprint) return;
+        hud.SetSpeakerNote("");
         using var session = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         current = session;
         var ct = session.Token;
@@ -209,8 +231,14 @@ internal sealed class AgentController : IDisposable
                 if (Settings.Microphone)
                 {
                     Report("准备语音", "正在初始化本机识别引擎…", true);
-                    typed = await ListenAsync(book.Pause, ct);
+                    var heard = await ListenAsync(book.Pause, ct);
                     ct.ThrowIfCancellationRequested();
+                    if (heard.Rejected)
+                    {
+                        Report("已忽略", "声纹未匹配或语音太短。本条指令已丢弃。");
+                        return;
+                    }
+                    typed = heard.Text;
                 }
                 if (typed == null)
                 {
@@ -345,16 +373,51 @@ internal sealed class AgentController : IDisposable
         }
     }
 
-    private async Task<string?> ListenAsync(double? pause, CancellationToken ct)
+    internal readonly record struct ListenResult(string? Text, bool Rejected);
+
+    // Do not return a rejected transcript to RunAsync, even in dry-run mode.
+    internal static async Task<ListenResult> VerifyAsync(IVoiceprintVerifier gate, string text,
+        float[] samples, CancellationToken ct)
+    {
+        try
+        {
+            bool pass = await gate.AcceptAsync(samples, ct);
+            ct.ThrowIfCancellationRequested();
+            return pass ? new(text, false) : new(null, true);
+        }
+        finally { Array.Clear(samples); }
+    }
+
+    private async Task ShowFilterReadinessAsync(CancellationToken ct)
+    {
+        if (!Voiceprint.Enabled)
+        {
+            if (Settings.VoiceprintEnabled)
+            {
+                hud.SetSpeakerNote("声纹模板不可用，本次未过滤。");
+                window.VoiceprintStatus("声纹模板不可用，本次未过滤。请重新录入。");
+            }
+            return;
+        }
+        hud.SetSpeakerNote("正在准备本机声纹过滤…");
+        bool ready = await Voiceprint.PrepareAsync(ct);
+        if (disposed || ct.IsCancellationRequested || current?.Token != ct) return;
+        hud.SetSpeakerNote(ready ? "已开启声纹过滤" : "声纹模型不可用，本次未过滤。");
+        window.VoiceprintStatus(ready ? "" : "声纹模型不可用，本次未过滤。请检查模型或运行库。");
+    }
+
+    private async Task<ListenResult> ListenAsync(double? pause, CancellationToken ct)
     {
         IAudioRecognizer? recognizer = null;
         try
         {
+            // The model loads alongside ASR. Never wait for it in the microphone callback.
+            var readiness = ShowFilterReadinessAsync(ct);
             var input = await SpeechInput.OpenAsync(Settings.AsrModelId, pause, ct, speechModels);
             recognizer = input.Recognizer;
             ct.ThrowIfCancellationRequested();
             window.AsrStatus(input.Status);
-            if (recognizer == null) return null;
+            if (recognizer == null) return default;
             var ring = new AudioRing();
             using var mic = new Microphone(ring);
             var completion = new TaskCompletionSource<Utterance?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -371,24 +434,37 @@ internal sealed class AgentController : IDisposable
             if (phrase == null)
             {
                 window.AsrStatus(input.Status + "录音设备或识别中断，已切换到文字输入。");
-                return null;
+                return default;
             }
             var samples = ring.Slice(phrase.Start, phrase.End);
             try
             {
                 mic.Stop();
-                // Capture is detached. Dispose the native recognizer once on a worker in finally.
-                if (await verifier.AcceptAsync(samples, ct)) return phrase.Text;
-                throw new OperationCanceledException();
+                await readiness;
+                ct.ThrowIfCancellationRequested();
+                var heard = await VerifyAsync(verifier, phrase.Text, samples, ct);
+                if (Voiceprint.Enabled)
+                {
+                    var hint = Voiceprint.Result switch
+                    {
+                        VoiceprintResult.Matched => "声纹已匹配",
+                        VoiceprintResult.Continuity => "短句沿用六秒内的声纹匹配",
+                        VoiceprintResult.Unavailable => "声纹验证不可用，本次未过滤。",
+                        _ => ""
+                    };
+                    hud.SetSpeakerNote(hint);
+                    if (Voiceprint.Result == VoiceprintResult.Unavailable) window.VoiceprintStatus(hint);
+                }
+                return heard;
             }
             finally { Array.Clear(samples); }
         }
         catch (OperationCanceledException) { throw; }
-        catch (TimeoutException) { return null; }
+        catch (TimeoutException) { return default; }
         catch (Exception)
         {
             window.AsrStatus("本机语音或麦克风不可用，已切换到文字输入。");
-            return null;
+            return default;
         }
         finally
         {
@@ -406,6 +482,7 @@ internal sealed class AgentController : IDisposable
         hook.Dispose();
         text.Dispose();
         speechModels.Dispose();
+        Voiceprint.Dispose();
         speaker.Dispose();
         brain?.Dispose();
         lifetime.Dispose();

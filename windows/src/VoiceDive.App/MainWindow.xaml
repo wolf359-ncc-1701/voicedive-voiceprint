@@ -82,7 +82,7 @@
       <CheckBox x:Name="UseMic" DockPanel.Dock="Right" Content="按 Q + 空格启动麦克风"/>
       <TextBlock Text="本机语音识别" FontSize="18" FontWeight="SemiBold"/>
      </DockPanel>
-     <TextBlock Style="{StaticResource Note}" Text="仅在会话中收音，不保存录音。当前未启用声纹过滤。"/>
+     <TextBlock Style="{StaticResource Note}" Text="仅在语音会话或主动录入声纹时收音，录音不会保存。"/>
      <Grid Margin="0,8,0,0">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <ComboBox x:Name="AsrPicker" MinHeight="35" FontSize="13" Padding="9,5"
@@ -107,6 +107,44 @@
       <TextBox Grid.Column="2" x:Name="Ack" MaxLength="12" AutomationProperties.Name="应声词"/>
      </Grid>
      <Separator Margin="0,10" Background="#E3E4EF"/>
+     <DockPanel>
+      <CheckBox x:Name="VoiceEnabled" DockPanel.Dock="Right" Content="只识别我的声音" IsEnabled="False" Click="VoiceEnabledClick"/>
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Text="声纹过滤" FontSize="18" FontWeight="SemiBold"/>
+       <Border Background="#EAE8FF" CornerRadius="6" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+        <TextBlock x:Name="VoiceProfileState" FontSize="12" Foreground="{StaticResource Accent}" Text="尚未录入" AutomationProperties.LiveSetting="Polite"/>
+       </Border>
+      </StackPanel>
+     </DockPanel>
+     <TextBlock Style="{StaticResource Note}" Text="仅用于减少旁人干扰，不能验证身份。模型不可用时会放行语音指令。"/>
+     <DockPanel Margin="0,7,0,0">
+      <Button x:Name="VoiceDelete" DockPanel.Dock="Right" Content="删除声纹" Click="VoiceDeleteClick" IsEnabled="False"
+       ToolTip="立即删除本机保存的声纹模板并关闭过滤" Margin="8,0,0,0"/>
+      <Button x:Name="VoiceEnroll" DockPanel.Dock="Right" Content="录入声纹" Click="VoiceEnrollClick" IsEnabled="False"
+       Foreground="{StaticResource Accent}" Background="#EAE8FF" Margin="8,0,0,0"/>
+      <Button x:Name="VoiceDownload" DockPanel.Dock="Left" Content="校验中…" Click="VoiceDownloadClick"
+       IsEnabled="False" AutomationProperties.Name="声纹模型下载或校验" Margin="0,0,9,0"/>
+      <TextBlock x:Name="VoiceModelStatus" Style="{StaticResource Note}" Text="正在校验本机模型…" AutomationProperties.LiveSetting="Polite"/>
+     </DockPanel>
+     <ProgressBar x:Name="VoiceDownloadProgress" Minimum="0" Maximum="1" Height="5" Margin="0,8,0,0" Visibility="Collapsed"
+      Foreground="{StaticResource Accent}" Background="{StaticResource Tile}" BorderThickness="0" AutomationProperties.Name="声纹模型下载进度"/>
+     <Grid Margin="0,9,0,0">
+      <Grid.ColumnDefinitions>
+       <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+       <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Text="匹配门槛" FontSize="13"/>
+      <TextBlock x:Name="VoiceThresholdLabel" Grid.Column="1" FontFamily="Consolas" FontSize="15" Margin="10,0,16,0"
+       Foreground="{StaticResource Accent}" Text="0.55"/>
+      <Slider x:Name="VoiceThreshold" Grid.Column="2" Minimum="0.30" Maximum="0.80" Value="0.55"
+       VerticalAlignment="Center" IsSnapToTickEnabled="True" TickFrequency="0.01" SmallChange="0.01" LargeChange="0.05"
+       AutomationProperties.Name="声纹匹配门槛" ToolTip="值越高越严格。本人常被误拒时，可适当调低。"/>
+      <TextBlock Grid.Column="3" Style="{StaticResource Note}" Text="越高越严格" Margin="12,0,0,0"/>
+      <TextBlock Grid.Column="4" Style="{StaticResource Note}" Text="开关和门槛自动保存" Margin="14,0,0,0"/>
+     </Grid>
+     <TextBlock x:Name="VoiceRuntimeStatus" Style="{StaticResource Note}" Margin="0,4,0,0" Foreground="#874717"
+      AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+     <Separator Margin="0,10" Background="#E3E4EF"/>
      <TextBlock Text="在线模型" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,4"/>
      <TextBlock x:Name="KeyStatus" Style="{StaticResource Note}" Text="未保存密钥。无需密钥即可使用本地固定指令。"/>
      <Grid Margin="0,8,0,11">
@@ -122,11 +160,38 @@
      <CheckBox x:Name="Online" Margin="0,6,0,0" Content="允许将指令、相关记忆、前台控件文字及必要的窗口截图发给 OpenRouter"/>
     </StackPanel>
    </ScrollViewer>
-   <DockPanel Grid.Row="1" Margin="0,10,0,0">
+   <DockPanel x:Name="SettingsActions" Grid.Row="1" Margin="0,10,0,0">
     <Button DockPanel.Dock="Right" x:Name="SaveSettings" Content="保存设置" Click="SaveClick" Style="{StaticResource Primary}" Padding="21,6"/>
     <Button DockPanel.Dock="Left" Content="打开记忆文档" Click="MemoryClick"/>
     <TextBlock x:Name="SaveStatus" Style="{StaticResource Note}" Margin="12,0" Text="密钥由 Windows DPAPI 加密，仅供当前用户使用。"/>
    </DockPanel>
+   <Border x:Name="VoiceWizard" Grid.RowSpan="2" Background="#FAFBFE" Visibility="Collapsed">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <StackPanel Margin="8,14,12,8">
+      <TextBlock Text="录入本机声纹" FontSize="23" FontWeight="SemiBold"/>
+      <TextBlock Style="{StaticResource Note}" Margin="0,7,0,16" Text="点击开始后，麦克风将录音 15 秒。请在安静的地方用平时的语速说几句话。"/>
+      <Border CornerRadius="12" Padding="18,14" Background="{StaticResource Tile}">
+       <StackPanel>
+        <DockPanel>
+         <TextBlock x:Name="VoiceRemaining" DockPanel.Dock="Right" Text="15 秒" FontSize="17" Foreground="{StaticResource Accent}"/>
+         <TextBlock x:Name="VoiceStep" Text="准备好后再开始" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <ProgressBar x:Name="VoiceRecordingProgress" Minimum="0" Maximum="1" Value="0" Height="6" Margin="0,10,0,12"
+         Foreground="{StaticResource Accent}" Background="#DDDFF0" BorderThickness="0" AutomationProperties.Name="声纹录入进度"/>
+        <TextBlock FontSize="15" LineHeight="25" Text="今天的天气很适合出门散步。我打算沿着河边走一走，看看树上的小鸟，听一听风吹过树叶的声音，然后去附近的咖啡馆读一本书。"/>
+       </StackPanel>
+      </Border>
+      <TextBlock x:Name="VoicePrivacy" Style="{StaticResource Note}" Margin="0,13,0,0"
+       Text="录音只在内存中处理，用完即清空。声纹模板用当前 Windows 帐户加密，仅保存在本机。录入成功后自动启用过滤，快捷键收音设置保持不变。"/>
+      <TextBlock x:Name="VoiceWizardNotice" Style="{StaticResource Note}" Foreground="#874717" Margin="0,5,0,0"
+       Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+       <Button x:Name="VoiceCancel" Content="取消" Click="VoiceCancelClick" Margin="0,0,9,0"/>
+       <Button x:Name="VoiceStart" Content="开始录音 · 15 秒" Style="{StaticResource Primary}" Click="VoiceStartClick"/>
+      </StackPanel>
+     </StackPanel>
+    </ScrollViewer>
+   </Border>
   </Grid>
   <StackPanel Grid.Row="1" x:Name="UsagePane" Visibility="Collapsed" Margin="0,24,0,10">
    <TextBlock Text="用量统计" FontSize="23" FontWeight="SemiBold"/>

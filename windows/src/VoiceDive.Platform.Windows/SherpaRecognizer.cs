@@ -40,7 +40,7 @@ public sealed class SherpaRecognizer : IAudioRecognizer
             ObjectDisposedException.ThrowIf(disposed, this);
             StopCore();
             token.ThrowIfCancellationRequested();
-            var check = model.CheckAsync(token).GetAwaiter().GetResult();
+            var check = model.CheckForUseAsync(token).GetAwaiter().GetResult();
             if (!check.Ready) throw new ModelUnavailableException(check.Message);
             token.ThrowIfCancellationRequested();
             var decoder = create(model, pause);

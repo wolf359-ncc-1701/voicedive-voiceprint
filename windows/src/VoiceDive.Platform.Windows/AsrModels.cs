@@ -39,7 +39,20 @@ public static class AsrModels
             Path.Combine(Root, id), files);
 }
 
-public sealed record AsrModel
+public sealed class AsrModel : VerifiedModelCache
+{
+    internal AsrModel(string id, string name, Uri source, string directory, AsrFile[] files, HttpClient? client = null)
+        : base(id, name, source, directory, files, client) { }
+
+    public string Kind => "transducer";
+    public string EncoderPath => FilePath(0);
+    public string DecoderPath => FilePath(1);
+    public string JoinerPath => FilePath(2);
+    public string TokensPath => FilePath(3);
+}
+
+/// <summary>Shared transfer and integrity checks. Model types expose only their own file layout.</summary>
+public abstract class VerifiedModelCache
 {
     private static readonly HttpClient Web = new(new SocketsHttpHandler
     {
@@ -52,16 +65,12 @@ public sealed record AsrModel
     private readonly AsrFile[] files;
     public string Id { get; }
     public string Name { get; }
-    public string Kind => "transducer";
     public string DirectoryPath { get; }
     public long DownloadBytes { get; }
-    public string EncoderPath => Path.Combine(DirectoryPath, files[0].Name);
-    public string DecoderPath => Path.Combine(DirectoryPath, files[1].Name);
-    public string JoinerPath => Path.Combine(DirectoryPath, files[2].Name);
-    public string TokensPath => Path.Combine(DirectoryPath, files[3].Name);
+    protected string FilePath(int index) => Path.Combine(DirectoryPath, files[index].Name);
     public override string ToString() => Name;
 
-    internal AsrModel(string id, string name, Uri source, string directory, AsrFile[] files, HttpClient? client = null)
+    internal VerifiedModelCache(string id, string name, Uri source, string directory, AsrFile[] files, HttpClient? client = null)
     {
         Id = id;
         Name = name;
@@ -89,10 +98,17 @@ public sealed record AsrModel
     }
 
     /// <summary>Local only. Verify bytes even if timestamps and lengths have not changed.</summary>
-    public async Task<AsrModelStatus> CheckAsync(CancellationToken ct = default)
+    public Task<AsrModelStatus> CheckAsync(CancellationToken ct = default) => CheckCoreAsync(false, ct);
+
+    // A settings-page hash may still be finishing when a hotkey starts a new session. Give
+    // it a bounded head start without queuing the session behind an entire network transfer.
+    internal Task<AsrModelStatus> CheckForUseAsync(CancellationToken ct) => CheckCoreAsync(true, ct);
+
+    private async Task<AsrModelStatus> CheckCoreAsync(bool forUse, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (download.CurrentCount == 0) return new(false, "模型正在下载，请稍后再试。");
+        if (!download.Wait(0, ct) && (!forUse || !await download.WaitAsync(750, ct).ConfigureAwait(false)))
+            return new(false, "正在下载或校验模型，请稍后再试。");
         try
         {
             if (!Directory.Exists(DirectoryPath)) return new(false, "模型尚未下载。");
@@ -108,6 +124,7 @@ public sealed record AsrModel
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
         { return new(false, "无法读取模型，请检查缓存目录。"); }
+        finally { download.Release(); }
     }
 
     /// <summary>Only an explicit settings action invokes this. Repair damaged files and leave the rest untouched.</summary>

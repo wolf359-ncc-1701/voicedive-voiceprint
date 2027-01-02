@@ -12,9 +12,13 @@
     <TextBlock x:Name="State" Text="VoiceDive" Foreground="#A4F5DF" FontWeight="SemiBold" FontSize="13"/>
     <TextBlock x:Name="Stats" Foreground="#C4C4DA" FontFamily="Consolas" FontSize="11" Margin="9,1,0,0"/>
    </DockPanel>
-   <ScrollViewer x:Name="Details" Grid.Row="1" Margin="0,9,0,0" MaxHeight="210" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <TextBlock x:Name="Line" FontSize="15" Foreground="White" Text="等你说话…" LineHeight="21"/>
-   </ScrollViewer>
+   <StackPanel Grid.Row="1" Margin="0,9,0,0">
+    <ScrollViewer x:Name="Details" MaxHeight="210" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <TextBlock x:Name="Line" FontSize="15" Foreground="White" Text="等你说话…" LineHeight="21"/>
+    </ScrollViewer>
+    <TextBlock x:Name="SpeakerNote" Foreground="#C2BDFE" FontSize="12" Margin="0,6,0,0"
+     AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+   </StackPanel>
    <StackPanel x:Name="Confirmation" Orientation="Horizontal" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Right" Margin="0,10,0,0">
     <Button Content="取消" Background="#37374F" Foreground="White" Click="CancelClick" Margin="0,0,7,0"/>
     <Button Content="确认本次操作" Click="YesClick" Background="#B6F5DF" Foreground="#191933"/>

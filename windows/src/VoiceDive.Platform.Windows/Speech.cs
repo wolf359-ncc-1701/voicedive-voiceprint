@@ -28,7 +28,7 @@ public interface IVoiceprintVerifier
     ValueTask<bool> AcceptAsync(ReadOnlyMemory<float> window, CancellationToken cancellationToken);
 }
 
-/// <summary>No biometric model or enrollment in milestone 1. This is never an authorization decision.</summary>
+/// <summary>Pass-through for hosts without speaker filtering. Voice matching is never authorization.</summary>
 public sealed class NoVoiceprint : IVoiceprintVerifier
 {
     public bool Enrolled => false;

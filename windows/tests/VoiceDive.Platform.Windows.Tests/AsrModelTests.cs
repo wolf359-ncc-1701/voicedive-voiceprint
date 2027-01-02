@@ -148,6 +148,29 @@ public sealed class AsrModelTests
     }
 
     [Fact]
+    public async Task VerificationNeverInspectsAnInFlightPromotionAndReleasesItsLease()
+    {
+        using var tmp = new Sandbox();
+        Task<AsrModelStatus>? during = null;
+        Task<AsrModelStatus>? session = null;
+        await tmp.Model.DownloadAsync(new ProgressReport(_ =>
+        {
+            during ??= tmp.Model.CheckAsync();
+            session ??= tmp.Model.CheckForUseAsync(default);
+            Assert.False(session.IsCompleted);
+        }));
+        Assert.NotNull(during);
+        Assert.NotNull(session);
+        var busy = await during;
+        Assert.False(busy.Ready);
+        Assert.Contains("稍后", busy.Message);
+        Assert.True((await session).Ready);
+        Assert.True((await tmp.Model.CheckAsync()).Ready);
+        Assert.True((await tmp.Model.CheckAsync()).Ready);
+        await tmp.Model.DownloadAsync().WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task ConcurrentRequestsUseOnlyOneTransferPerFile()
     {
         using var tmp = new Sandbox();

@@ -6,6 +6,7 @@ using System.Speech.Synthesis;
 
 namespace VoiceDive.Platform.Windows.Tests;
 
+[Collection("Voiceprint integration")]
 public sealed class SherpaRecognizerTests
 {
     private sealed class Fixture : IDisposable
